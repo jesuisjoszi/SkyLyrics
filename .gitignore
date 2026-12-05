@@ -1,0 +1,12 @@
+build/
+dist/
+backups/
+_to_delete/
+tools/zig/
+__pycache__/
+# generated from the local game's SDL3.dll by build.ps1
+src/SDL3.def
+src/sdl3_source.txt
+# local working notes
+CLAUDE.md
+HANDOFF.md

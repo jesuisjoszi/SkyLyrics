@@ -1,0 +1,344 @@
+// Runs skylyrics-helper.ps1 hidden (Windows media session + lrclib.net) and keeps the
+// current lyric set and playback clock. A reader thread parses the helper's stdout; the
+// render thread only asks np_current() each frame (one uncontended lock, no allocation).
+#include "skylyrics.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { int ms; int off; int woff, wn; } Line;   // wn = word times (0 = none)
+typedef struct { Line *l; int n, cap; wchar_t *t; int tlen, tcap; int *w; int wlen, wcap; } Set;
+
+static CRITICAL_SECTION g_cs;
+static Set g_cur, g_pend;          // g_pend is filled by the reader thread, swapped in on 'E'
+static unsigned g_serial;
+static long long g_pos;            // ms, as last reported
+static double g_posAt;             // now_ms() when reported
+static int g_playing;
+static long long g_dur;             // song length in ms, 0 = unknown
+static wchar_t g_track[256];       // "Artist – Title", empty when nothing plays
+static wchar_t g_title[256], g_artist[256], g_art[MAX_PATH];
+static unsigned g_infoSerial;      // bumps on a new track or cover
+static double g_qpcToMs;
+static HANDLE g_job;
+static volatile LONG g_started;
+
+static double now_ms(void)
+{
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * g_qpcToMs;
+}
+
+static void set_add(Set *s, int ms, const char *utf8, const char *words)
+{
+    int need = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+    if (need <= 0) need = 1;
+    if (s->n == s->cap) {
+        int cap = s->cap ? s->cap * 2 : 128;
+        Line *l = realloc(s->l, cap * sizeof *l);
+        if (!l) return;
+        s->l = l; s->cap = cap;
+    }
+    if (s->tlen + need > s->tcap) {
+        int cap = s->tcap ? s->tcap : 8192;
+        while (cap < s->tlen + need) cap *= 2;
+        wchar_t *t = realloc(s->t, cap * sizeof *t);
+        if (!t) return;
+        s->t = t; s->tcap = cap;
+    }
+    wchar_t *dst = s->t + s->tlen;
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, dst, need)) dst[0] = 0;
+    s->l[s->n].ms = ms;
+    s->l[s->n].off = s->tlen;
+    s->l[s->n].woff = s->wlen;
+    s->l[s->n].wn = 0;
+    for (const char *p = words; p && *p && s->l[s->n].wn < 64;) {
+        if (s->wlen == s->wcap) {
+            int cap = s->wcap ? s->wcap * 2 : 1024;
+            int *w = realloc(s->w, cap * sizeof *w);
+            if (!w) break;
+            s->w = w; s->wcap = cap;
+        }
+        s->w[s->wlen++] = atoi(p);
+        s->l[s->n].wn++;
+        p = strchr(p, ',');
+        if (p) p++;
+    }
+    s->n++;
+    s->tlen += (int)wcslen(dst) + 1;
+}
+
+static void handle_record(char *line)
+{
+    char *f[4] = { line, NULL, NULL, NULL };
+    for (int i = 1; i < 4; i++) {
+        char *tab = f[i - 1] ? strchr(f[i - 1], '\t') : NULL;
+        if (!tab) break;
+        *tab = 0;
+        f[i] = tab + 1;
+    }
+    switch (line[0]) {
+    case 'T': {
+        char name[600];
+        name[0] = 0;
+        if (f[1] && f[1][0]) _snprintf(name, sizeof name, "%s \xE2\x80\x93 %s", f[2] ? f[2] : "", f[1]);
+        name[sizeof name - 1] = 0;
+        g_pend.n = 0; g_pend.tlen = 0; g_pend.wlen = 0;
+        EnterCriticalSection(&g_cs);
+        g_cur.n = 0; g_serial++;        // old song text must not linger while we look up
+        if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, g_track, 256)) g_track[0] = 0;
+        g_track[255] = 0;
+        if (!f[1] || !MultiByteToWideChar(CP_UTF8, 0, f[1], -1, g_title, 256)) g_title[0] = 0;
+        if (!f[2] || !MultiByteToWideChar(CP_UTF8, 0, f[2], -1, g_artist, 256)) g_artist[0] = 0;
+        g_title[255] = g_artist[255] = 0;
+        g_art[0] = 0;
+        g_infoSerial++;
+        LeaveCriticalSection(&g_cs);
+        if (f[1] && f[1][0]) sl_log("track: %s - %s", f[2] ? f[2] : "", f[1]);
+        break;
+    }
+    case 'L':
+        if (f[1] && f[2]) set_add(&g_pend, atoi(f[1]), f[2], f[3]);
+        break;
+    case 'E': {
+        EnterCriticalSection(&g_cs);
+        Set t = g_cur; g_cur = g_pend; g_pend = t;
+        g_pend.n = 0; g_pend.tlen = 0; g_pend.wlen = 0;
+        g_serial++;
+        LeaveCriticalSection(&g_cs);
+        if (f[1] && atoi(f[1]) == 0) sl_log("no lyrics found for this track");
+        break;
+    }
+    case 'P':
+        if (f[1] && f[2]) {
+            long long pos = _atoi64(f[1]);
+            EnterCriticalSection(&g_cs);
+            g_pos = pos; g_posAt = now_ms(); g_playing = f[2][0] == '1';
+            g_dur = f[3] ? _atoi64(f[3]) : 0;
+            LeaveCriticalSection(&g_cs);
+        }
+        break;
+    case 'A':   // cover art: BMP written by the helper, or empty
+        EnterCriticalSection(&g_cs);
+        if (!f[1] || !MultiByteToWideChar(CP_UTF8, 0, f[1], -1, g_art, MAX_PATH)) g_art[0] = 0;
+        g_art[MAX_PATH - 1] = 0;
+        g_infoSerial++;
+        LeaveCriticalSection(&g_cs);
+        break;
+    case 'X':
+        sl_log("helper: %s", f[1] ? f[1] : "?");
+        break;
+    default:
+        sl_log("helper said: %.200s", line);
+    }
+}
+
+// Starts the helper with only its stdout pipe inherited (not the game's other handles).
+static HANDLE spawn(HANDLE *readEnd)
+{
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE rd, wr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return NULL;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = HeapAlloc(GetProcessHeap(), 0, size);
+    STARTUPINFOEXW si;
+    ZeroMemory(&si, sizeof si);
+    si.StartupInfo.cb = sizeof si;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdOutput = wr;
+    si.StartupInfo.hStdError = wr;
+    if (attrs && InitializeProcThreadAttributeList(attrs, 1, 0, &size)
+        && UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &wr, sizeof wr, NULL, NULL))
+        si.lpAttributeList = attrs;
+
+    wchar_t sys[MAX_PATH], helper[MAX_PATH], cmd[3 * MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    sl_path(helper, L"skylyrics-helper.ps1");
+    _snwprintf(cmd, 3 * MAX_PATH,
+        L"\"%ls\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive "
+        L"-ExecutionPolicy Bypass -File \"%ls\" -ParentPid %lu",
+        sys, helper, GetCurrentProcessId());
+    cmd[3 * MAX_PATH - 1] = 0;
+
+    PROCESS_INFORMATION pi;
+    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED | (si.lpAttributeList ? EXTENDED_STARTUPINFO_PRESENT : 0),
+        NULL, NULL, &si.StartupInfo, &pi);
+    if (si.lpAttributeList) DeleteProcThreadAttributeList(attrs);
+    if (attrs) HeapFree(GetProcessHeap(), 0, attrs);
+    CloseHandle(wr);
+    if (!ok) { CloseHandle(rd); sl_log("cannot start helper (error %lu)", GetLastError()); return NULL; }
+    if (g_job) AssignProcessToJobObject(g_job, pi.hProcess);  // dies with the game
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    *readEnd = rd;
+    return pi.hProcess;
+}
+
+static DWORD WINAPI reader(void *arg)
+{
+    (void)arg;
+    static char buf[65536];
+    int fails = 0;
+    for (;;) {
+        HANDLE rd = NULL;
+        double started = now_ms();
+        HANDLE proc = spawn(&rd);
+        if (proc) {
+            int len = 0;
+            DWORD got;
+            while (ReadFile(rd, buf + len, (DWORD)(sizeof buf - 1 - len), &got, NULL) && got) {
+                len += (int)got;
+                buf[len] = 0;
+                char *start = buf, *nl;
+                while ((nl = strchr(start, '\n'))) {
+                    *nl = 0;
+                    if (nl > start && nl[-1] == '\r') nl[-1] = 0;
+                    if (*start) handle_record(start);
+                    start = nl + 1;
+                }
+                len = (int)(buf + len - start);
+                if (len == (int)sizeof buf - 1) len = 0;   // absurd line: drop it
+                memmove(buf, start, len);
+            }
+            CloseHandle(rd);
+            WaitForSingleObject(proc, 2000);
+            DWORD code = 0;
+            GetExitCodeProcess(proc, &code);
+            CloseHandle(proc);
+            sl_log("helper exited (code %lu)", code);
+        }
+        EnterCriticalSection(&g_cs);
+        g_playing = 0;
+        LeaveCriticalSection(&g_cs);
+        if (now_ms() - started > 60000) fails = 0;
+        if (++fails >= 5) { sl_log("helper keeps failing, lyrics off until restart"); return 0; }
+        Sleep(5000 * fails);
+    }
+}
+
+void np_start(void)
+{
+    if (InterlockedExchange(&g_started, 1)) return;
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    g_qpcToMs = 1000.0 / (double)f.QuadPart;
+    InitializeCriticalSection(&g_cs);
+    g_job = CreateJobObjectW(NULL, NULL);
+    if (g_job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
+        ZeroMemory(&li, sizeof li);
+        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &li, sizeof li);
+    }
+    HANDLE t = CreateThread(NULL, 0, reader, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+}
+
+int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, float *durMs)
+{
+    *progress = 0;
+    *sinceMs = 0;
+    *durMs = 0;
+    if (!g_started) return -1;
+    int idx = -1;
+    EnterCriticalSection(&g_cs);
+    *serial = g_serial;
+    double pos = 0;
+    if (g_cur.n && g_playing) {
+        // 300 ms preroll: a line reads better slightly before it is sung.
+        pos = (double)g_pos + (now_ms() - g_posAt) + offsetMs + 300;
+        int lo = 0, hi = g_cur.n - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) / 2;
+            if (g_cur.l[mid].ms <= pos) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        // Long outro after the last line: stop showing it.
+        if (idx == g_cur.n - 1 && pos - g_cur.l[idx].ms > 10000) idx = -1;
+    }
+    if (idx >= 0) {
+        double start = g_cur.l[idx].ms;
+        double end = idx + 1 < g_cur.n ? g_cur.l[idx + 1].ms : start + 5000;
+        if (end - start > 8000) end = start + 8000;   // karaoke fill should not crawl over a long gap
+        *sinceMs = (float)(pos - start);
+        *durMs = (float)(end - start);
+        *progress = end > start ? (float)((pos - start) / (end - start)) : 1.0f;
+        if (*progress > 1) *progress = 1;
+    }
+    LeaveCriticalSection(&g_cs);
+    return idx;
+}
+
+void np_track(wchar_t *buf, int cap)
+{
+    buf[0] = 0;
+    if (!g_started) return;
+    EnterCriticalSection(&g_cs);
+    wcsncpy(buf, g_track, cap - 1);
+    buf[cap - 1] = 0;
+    LeaveCriticalSection(&g_cs);
+}
+
+void np_text(unsigned serial, int index, wchar_t *buf, int cap)
+{
+    buf[0] = 0;
+    EnterCriticalSection(&g_cs);
+    if (serial == g_serial && index >= 0 && index < g_cur.n) {
+        wcsncpy(buf, g_cur.t + g_cur.l[index].off, cap - 1);
+        buf[cap - 1] = 0;
+    }
+    LeaveCriticalSection(&g_cs);
+}
+
+int np_words(unsigned serial, int index, int *out, int max)
+{
+    int n = 0;
+    EnterCriticalSection(&g_cs);
+    if (serial == g_serial && index >= 0 && index < g_cur.n) {
+        n = g_cur.l[index].wn < max ? g_cur.l[index].wn : max;
+        memcpy(out, g_cur.w + g_cur.l[index].woff, n * sizeof *out);
+    }
+    LeaveCriticalSection(&g_cs);
+    return n;
+}
+
+void np_info(wchar_t *title, wchar_t *artist, wchar_t *art, int cap, unsigned *serial, int *playing)
+{
+    title[0] = artist[0] = art[0] = 0;
+    *serial = 0;
+    *playing = 0;
+    if (!g_started) return;
+    EnterCriticalSection(&g_cs);
+    wcsncpy(title, g_title, cap - 1);
+    wcsncpy(artist, g_artist, cap - 1);
+    wcsncpy(art, g_art, cap - 1);
+    title[cap - 1] = artist[cap - 1] = art[cap - 1] = 0;
+    *serial = g_infoSerial;
+    *playing = g_playing;
+    LeaveCriticalSection(&g_cs);
+}
+
+float np_song_progress(void)   // 0..1 through the song, -1 = unknown
+{
+    if (!g_started) return -1;
+    EnterCriticalSection(&g_cs);
+    double pos = (double)g_pos + (g_playing ? now_ms() - g_posAt : 0.0);
+    long long dur = g_dur;
+    LeaveCriticalSection(&g_cs);
+    return dur > 0 ? (float)(pos >= dur ? 1.0 : pos / (double)dur) : -1.0f;
+}
+
+unsigned np_info_serial(int *playing)   // cheap per-frame check before np_info
+{
+    *playing = 0;
+    if (!g_started) return 0;
+    EnterCriticalSection(&g_cs);
+    unsigned s = g_infoSerial;
+    *playing = g_playing;
+    LeaveCriticalSection(&g_cs);
+    return s;
+}

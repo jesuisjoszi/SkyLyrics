@@ -1,0 +1,30 @@
+// Shared declarations of the SkyLyrics proxy (proxy.c = SDL/GL side, nowplaying.c = helper side).
+#pragma once
+#include <windows.h>
+
+void sl_log(const char *fmt, ...);                 // startup / error lines, capped
+void sl_path(wchar_t *out, const wchar_t *file);  // file next to our SDL3.dll
+
+void np_start(void);                               // starts the hidden helper (once)
+// Index of the lyric line to show now, or -1 (nothing / paused / no lyrics).
+// *serial changes whenever the lyric set changes. *progress = 0..1 through the line (until
+// the next one), *sinceMs = time since the line started.
+int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, float *durMs);
+// Word start times (ms after the line start) when the lyrics have them; returns the count (0 = none).
+int np_words(unsigned serial, int index, int *out, int max);
+void np_text(unsigned serial, int index, wchar_t *buf, int cap);
+void np_track(wchar_t *buf, int cap);              // "Artist – Title" or empty
+// Now-playing widget data; *serial changes with the track or its cover. art = BMP path or "".
+void np_info(wchar_t *title, wchar_t *artist, wchar_t *art, int cap, unsigned *serial, int *playing);
+unsigned np_info_serial(int *playing);
+float np_song_progress(void);                      // 0..1 through the song, -1 = unknown
+
+#include <stdbool.h>
+HMODULE sl_real_module(void);                      // SDL3_real.dll (loaded on first use)
+
+// input.c: menu input taken from SDL while the menu is open (event thread -> render thread).
+enum { IN_MOVE, IN_DOWN, IN_UP, IN_WHEEL, IN_KEY, IN_CHAR };
+typedef struct { int type; float x, y; int key; wchar_t ch; } InEvent;   // x, y in pixels; key = SDL scancode / button / wheel step
+void in_capture(bool on);
+bool in_captured(void);
+int in_drain(InEvent *out, int max);

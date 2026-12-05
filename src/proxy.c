@@ -1,0 +1,2481 @@
+// SkyLyrics: SDL3 proxy that shows the lyrics of the song playing on the PC, in the sky
+// (or as a line on screen), with styles, colour palettes and an in-game menu (Insert).
+//
+// Hytale loads SDL3.dll from its Client folder and takes all OpenGL through it. Every SDL
+// export of this DLL is a PE forwarder to SDL3_real.dll (SDL3.def, tools/gen_exports.py);
+// only SDL_GL_SwapWindow and SDL_GL_GetProcAddress have code here. Aurora Shaders'
+// opengl32.dll sits below SDL, so both work together; every GL pointer we use comes from
+// SDL, i.e. through Aurora when it is installed.
+//
+// Sky: the game's sky program is found by its fragment shader source (uStarsTexture);
+// its uMVPMatrix is captured from glProgramUniformMatrix4fv, and right after each sky
+// draw we draw one textured quad as a direction (w = 0), so it sits on the sky dome and
+// is covered by terrain exactly like the sky. Screen line and menu: drawn at SwapWindow.
+#include "skylyrics.h"
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <math.h>
+
+#define SL_VERSION "0.1.0"
+#define SETTINGS_VERSION 2
+
+// ---------------------------------------------------------------- SDL side
+typedef void SDL_Window;
+typedef void (*SDL_FunctionPointer)(void);
+typedef bool (*PFN_SwapWindow)(SDL_Window *);
+typedef SDL_FunctionPointer (*PFN_GetProcAddress)(const char *);
+typedef bool (*PFN_GetWindowSizeInPixels)(SDL_Window *, int *, int *);
+
+static HMODULE g_self, g_real;
+static PFN_SwapWindow r_SwapWindow;
+static PFN_GetProcAddress r_GetProcAddress;
+static PFN_GetWindowSizeInPixels r_GetWindowSizeInPixels;
+
+// ---------------------------------------------------------------- log
+static FILE *g_log;
+static int g_logLines;
+
+void sl_path(wchar_t *out, const wchar_t *file)
+{
+    GetModuleFileNameW(g_self, out, MAX_PATH);
+    wchar_t *slash = wcsrchr(out, L'\\');
+    if (slash) slash[1] = 0;
+    wcsncat(out, file, MAX_PATH - wcslen(out) - 1);
+}
+
+void sl_log(const char *fmt, ...)
+{
+    if (g_logLines >= 300) return;   // hard cap: never spam
+    if (!g_log) {
+        wchar_t path[MAX_PATH];
+        sl_path(path, L"skylyrics.log");
+        g_log = _wfopen(path, L"w");
+        if (!g_log) return;
+    }
+    g_logLines++;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    fprintf(g_log, "%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(g_log, fmt, ap);
+    va_end(ap);
+    fputc('\n', g_log);
+    fflush(g_log);
+}
+
+// ---------------------------------------------------------------- texts (en / pl)
+static bool g_pl;   // Windows UI language is Polish
+#define TR(en, pl) (g_pl ? (pl) : (en))
+
+// Stored by id in settings.ini, so the order may change.
+enum { MODE_SKY, MODE_WORLD, MODE_SCREEN, MODE_OFF, MODE_COUNT };
+static const wchar_t *MODE_IDS[MODE_COUNT] = { L"sky", L"world", L"screen", L"off" };
+static const wchar_t *MODE_EN[MODE_COUNT] = { L"In the sky", L"Around you", L"On screen", L"Off" };
+static const wchar_t *MODE_PL[MODE_COUNT] = { L"Na niebie", L"Przy graczu", L"Na ekranie", L"Wyłączone" };
+
+// Styles: the shader switches on the index, so the order is part of the settings format.
+// From WORD_FIRST on, every word is its own quad with its own time (word styles).
+#define STYLE_COUNT 22
+#define WORD_FIRST 14
+static const wchar_t *STYLE_EN[STYLE_COUNT] = {
+    L"Classic", L"Glow", L"Karaoke", L"Wave", L"Typewriter", L"Rainbow", L"Gradient",
+    L"Neon", L"Shimmer", L"Arc", L"Pulse", L"Rise", L"Shadow", L"Aurora",
+    L"Floating words", L"Word by word", L"Falling words", L"Assemble", L"Bouncing words",
+    L"Spiral", L"Stairs", L"One word" };
+static const wchar_t *STYLE_PL[STYLE_COUNT] = {
+    L"Klasyczny", L"Poświata", L"Karaoke", L"Fala", L"Maszyna do pisania", L"Tęcza", L"Gradient",
+    L"Neon", L"Połysk", L"Łuk", L"Puls", L"Wznoszenie", L"Cień", L"Zorza",
+    L"Słowa w niebie", L"Słowo po słowie", L"Spadające słowa", L"Rozsypane", L"Skaczące słowa",
+    L"Wir", L"Schody", L"Jedno słowo" };
+
+#define PALETTE_COUNT 12
+static const float PALETTES[PALETTE_COUNT][6] = {   // main colour, accent colour
+    { 1.00f, 1.00f, 1.00f, 0.70f, 0.82f, 1.00f },   // White
+    { 1.00f, 0.75f, 0.35f, 1.00f, 0.35f, 0.55f },   // Sunset
+    { 0.45f, 0.90f, 1.00f, 0.20f, 0.45f, 1.00f },   // Ocean
+    { 0.40f, 1.00f, 0.70f, 0.65f, 0.40f, 1.00f },   // Aurora
+    { 1.00f, 0.90f, 0.30f, 1.00f, 0.30f, 0.10f },   // Fire
+    { 1.00f, 0.55f, 0.85f, 0.45f, 0.90f, 1.00f },   // Candy
+    { 1.00f, 0.85f, 0.45f, 0.85f, 0.55f, 0.15f },   // Gold
+    { 0.70f, 1.00f, 0.85f, 0.30f, 0.80f, 0.60f },   // Mint
+    { 0.85f, 0.75f, 1.00f, 0.55f, 0.45f, 0.95f },   // Lavender
+    { 1.00f, 0.70f, 0.75f, 0.90f, 0.30f, 0.40f },   // Rose
+    { 0.85f, 0.95f, 1.00f, 0.50f, 0.75f, 1.00f },   // Ice
+    { 0.80f, 1.00f, 0.40f, 0.30f, 0.90f, 0.30f },   // Lime
+};
+#define PAL_ALBUM PALETTE_COUNT   // colours taken from the album cover
+static const wchar_t *PALETTE_EN[PALETTE_COUNT + 1] = {
+    L"White", L"Sunset", L"Ocean", L"Aurora", L"Fire", L"Candy", L"Gold", L"Mint",
+    L"Lavender", L"Rose", L"Ice", L"Lime", L"From the album cover" };
+static const wchar_t *PALETTE_PL[PALETTE_COUNT + 1] = {
+    L"Biały", L"Zachód słońca", L"Ocean", L"Zorza", L"Ogień", L"Cukierek", L"Złoty", L"Miętowy",
+    L"Lawenda", L"Róża", L"Lód", L"Limonka", L"Z okładki albumu" };
+static float g_album[6] = { 1, 1, 1, 0.70f, 0.82f, 1 };   // filled from the cover (album_update)
+
+// Lyric fonts (all ship with Windows 10 / 11) and weights.
+#define FONT_COUNT 11
+static const wchar_t *FONTS[FONT_COUNT] = { L"Segoe UI", L"Bahnschrift", L"Georgia", L"Trebuchet MS", L"Arial",
+    L"Impact", L"Segoe Print", L"Segoe Script", L"Comic Sans MS", L"Consolas", L"Gabriola" };
+#define WEIGHT_COUNT 4
+static const int WEIGHTS[WEIGHT_COUNT] = { FW_NORMAL, FW_SEMIBOLD, FW_BOLD, FW_BLACK };
+static const wchar_t *WEIGHT_EN[WEIGHT_COUNT] = { L"Normal", L"Semibold", L"Bold", L"Extra bold" };
+static const wchar_t *WEIGHT_PL[WEIGHT_COUNT] = { L"Normalna", L"Półgruba", L"Pogrubiona", L"Bardzo gruba" };
+
+// Now-playing widget looks.
+enum { WSTYLE_MINIMAL, WSTYLE_GLASS, WSTYLE_CARD, WSTYLE_LINE, WSTYLE_COUNT };
+static const wchar_t *WSTYLE_EN[WSTYLE_COUNT] = { L"Minimal (no background)", L"Glass", L"Card", L"One line" };
+static const wchar_t *WSTYLE_PL[WSTYLE_COUNT] = { L"Minimalny (bez tła)", L"Szkło", L"Karta", L"Jedna linijka" };
+
+// Lyrics outside a world (main menu, loading screens): off by default, with their own looks.
+// style, next line, background, background opacity, height from the top (%), size (%); -1 = your settings.
+#define LOBBY_COUNT 5
+static const int LOBBY[LOBBY_COUNT][6] = {
+    { 0, 1, 1, 55, 86, 80 },       // Subtitles
+    { 2, 1, 1, 50, 82, 100 },      // Karaoke
+    { 1, 0, 0, 45, 50, 170 },      // Big, in the middle
+    { 7, 1, 0, 45, 78, 120 },      // Neon
+    { -1 },                        // like in the game
+};
+static const wchar_t *LOBBY_EN[LOBBY_COUNT] = { L"Subtitles", L"Karaoke", L"Big, in the middle", L"Neon", L"Like in the game" };
+static const wchar_t *LOBBY_PL[LOBBY_COUNT] = { L"Napisy na dole", L"Karaoke", L"Duży, na środku", L"Neon", L"Jak w grze" };
+
+// "Around you" placement and how the line follows the view.
+#define PLACE_COUNT 5
+static const wchar_t *PLACE_EN[PLACE_COUNT] = { L"Ahead", L"Left and right in turn", L"Left", L"Right", L"Random side" };
+static const wchar_t *PLACE_PL[PLACE_COUNT] = { L"Na wprost", L"Na zmianę lewo i prawo", L"Po lewej", L"Po prawej", L"Losowo" };
+#define FOLLOW_COUNT 3
+static const wchar_t *FOLLOW_EN[FOLLOW_COUNT] = { L"Locked in view", L"Glides after you", L"Stays until you look away" };
+static const wchar_t *FOLLOW_PL[FOLLOW_COUNT] = { L"Przyklejony do widoku", L"Płynie za tobą", L"Zostaje, aż odwrócisz wzrok" };
+
+// Ready-made looks: style, palette, next line, background, background opacity, brightness.
+// Placement, timing and the widget stay as they are. 0 = own settings.
+#define PRESET_COUNT 13
+// ... font (FONTS index), weight, capitals.
+static const int PRESETS[PRESET_COUNT][9] = {
+    { 0 },
+    { 0, 0, 1, 1, 40, 100, 0, 1, 0 },     // Clean
+    { 7, 5, 1, 0, 45, 150, 1, 2, 0 },     // Neon
+    { 15, 0, 0, 1, 60, 120, 0, 3, 1 },    // Music video
+    { 2, 6, 1, 1, 50, 120, 0, 2, 0 },     // Karaoke
+    { 6, 1, 1, 0, 45, 130, 2, 2, 0 },     // Sunset
+    { 13, 3, 0, 0, 45, 160, 0, 1, 0 },    // Aurora
+    { 4, 11, 1, 1, 70, 110, 9, 2, 0 },    // Retro
+    { 14, 8, 0, 0, 45, 130, 7, 0, 0 },    // Dreamy
+    { 10, 4, 0, 0, 45, 140, 3, 2, 0 },    // Campfire
+    { 21, 0, 0, 0, 45, 130, 5, 0, 1 },    // Poster
+    { 8, 10, 1, 1, 35, 120, 1, 1, 0 },    // Frost
+    { 17, 7, 0, 0, 45, 130, 0, 2, 0 },    // Scattered
+};
+static const wchar_t *PRESET_EN[PRESET_COUNT] = { L"Own settings", L"Clean", L"Neon", L"Music video", L"Karaoke",
+    L"Sunset", L"Aurora", L"Retro", L"Dreamy", L"Campfire", L"Poster", L"Frost", L"Scattered" };
+static const wchar_t *PRESET_PL[PRESET_COUNT] = { L"Własne ustawienia", L"Czysty", L"Neon", L"Teledysk", L"Karaoke",
+    L"Zachód słońca", L"Zorza", L"Retro", L"Marzenie", L"Ognisko", L"Plakat", L"Szron", L"Rozsypane" };
+
+// ---------------------------------------------------------------- settings
+static struct {
+    int mode, style, palette, menuKey, toggleKey, earlierKey, laterKey, offsetMs;
+    int skyElevation, skySize, skyBrightness, screenY, screenSize;
+    int worldDistance, worldHeight, worldSize, worldWalls;   // height in 0.1 blocks
+    int nextLine, background, bgOpacity, widget, widgetCorner, widgetSize, widgetCover;
+    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetStyle, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep;
+    wchar_t font[64];
+} S;
+static wchar_t g_ini[MAX_PATH];
+
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static int ini_int(const wchar_t *key, int def, int lo, int hi)
+{
+    return clampi((int)GetPrivateProfileIntW(L"SkyLyrics", key, def, g_ini), lo, hi);
+}
+
+static void ini_put(const wchar_t *key, int v)
+{
+    wchar_t s[16];
+    _snwprintf(s, 16, L"%d", v);
+    s[15] = 0;
+    WritePrivateProfileStringW(L"SkyLyrics", key, s, g_ini);
+}
+
+static void settings_save(void)
+{
+    WritePrivateProfileStringW(L"SkyLyrics", L"Mode", MODE_IDS[S.mode], g_ini);
+    ini_put(L"Style", S.style);
+    ini_put(L"Palette", S.palette);
+    ini_put(L"OffsetMs", S.offsetMs);
+    ini_put(L"SkyElevation", S.skyElevation);
+    ini_put(L"SkySize", S.skySize);
+    ini_put(L"SkyBrightness", S.skyBrightness);
+    ini_put(L"ScreenY", S.screenY);
+    ini_put(L"ScreenSize", S.screenSize);
+    ini_put(L"WorldDistance", S.worldDistance);
+    ini_put(L"WorldHeight", S.worldHeight);
+    ini_put(L"WorldSize", S.worldSize);
+    ini_put(L"WorldThroughWalls", S.worldWalls);
+    ini_put(L"NextLine", S.nextLine);
+    ini_put(L"Background", S.background);
+    ini_put(L"BackgroundOpacity", S.bgOpacity);
+    ini_put(L"Widget", S.widget);
+    ini_put(L"WidgetCorner", S.widgetCorner);
+    ini_put(L"WidgetX", S.widgetX);
+    ini_put(L"FontWeight", S.fontWeight);
+    ini_put(L"Capitals", S.caps);
+    ini_put(L"WidgetProgress", S.widgetProgress);
+    ini_put(L"WidgetY", S.widgetY);
+    ini_put(L"WidgetSize", S.widgetSize);
+    ini_put(L"WidgetCover", S.widgetCover);
+    ini_put(L"WidgetStyle", S.widgetStyle);
+    ini_put(L"MenuLyrics", S.lobby);
+    ini_put(L"MenuLyricsLook", S.lobbyLook);
+    ini_put(L"Preset", S.preset);
+    ini_put(L"WorldPlacement", S.worldPlace);
+    ini_put(L"WorldSideAngle", S.worldSpread);
+    ini_put(L"WorldFollow", S.worldFollow);
+    ini_put(L"WorldFollowSpeed", S.worldFollowSpeed);
+    ini_put(L"WorldFloat", S.worldFloat);
+    ini_put(L"WorldKeepInView", S.worldKeep);
+    ini_put(L"MenuKey", S.menuKey);
+    ini_put(L"ToggleKey", S.toggleKey);
+    ini_put(L"EarlierKey", S.earlierKey);
+    ini_put(L"LaterKey", S.laterKey);
+    WritePrivateProfileStringW(L"SkyLyrics", L"Font", S.font, g_ini);
+    ini_put(L"Version", SETTINGS_VERSION);
+}
+
+static void settings_load(void)
+{
+    wchar_t dir[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
+    if (!n || n >= MAX_PATH - 40) wcscpy(dir, L".");
+    _snwprintf(g_ini, MAX_PATH, L"%ls\\SkyLyrics", dir);
+    CreateDirectoryW(g_ini, NULL);
+    wcsncat(g_ini, L"\\settings.ini", MAX_PATH - wcslen(g_ini) - 1);
+
+    int version = ini_int(L"Version", 1, 0, 1000);
+    wchar_t mode[16];
+    GetPrivateProfileStringW(L"SkyLyrics", L"Mode", L"sky", mode, 16, g_ini);
+    S.mode = MODE_SKY;
+    for (int i = 0; i < MODE_COUNT; i++) if (!_wcsicmp(mode, MODE_IDS[i])) S.mode = i;
+    S.style = ini_int(L"Style", 0, 0, STYLE_COUNT - 1);
+    S.palette = ini_int(L"Palette", 0, 0, PALETTE_COUNT);
+    S.menuKey = ini_int(L"MenuKey", VK_INSERT, 1, 254);
+    // Virtual-key codes; 0 = off. v1 (0.1.0) bound F7/F8/F9, which Hytale uses itself.
+    S.toggleKey = version < 2 ? 0 : ini_int(L"ToggleKey", 0, 0, 254);
+    S.earlierKey = version < 2 ? 0 : ini_int(L"EarlierKey", 0, 0, 254);
+    S.laterKey = version < 2 ? 0 : ini_int(L"LaterKey", 0, 0, 254);
+    S.offsetMs = ini_int(L"OffsetMs", 0, -5000, 5000);
+    S.skyElevation = ini_int(L"SkyElevation", 30, 5, 80);
+    S.skySize = ini_int(L"SkySize", 100, 25, 300);
+    S.skyBrightness = ini_int(L"SkyBrightness", 150, 25, 400);
+    S.screenY = ini_int(L"ScreenY", 85, 5, 95);
+    S.screenSize = ini_int(L"ScreenSize", 100, 25, 300);
+    S.worldDistance = ini_int(L"WorldDistance", 7, 2, 30);
+    S.worldHeight = ini_int(L"WorldHeight", 15, -30, 60);
+    S.worldSize = ini_int(L"WorldSize", 100, 25, 300);
+    S.worldWalls = ini_int(L"WorldThroughWalls", 0, 0, 1);
+    S.nextLine = ini_int(L"NextLine", 1, 0, 1);
+    S.preset = ini_int(L"Preset", 0, 0, PRESET_COUNT - 1);
+    S.worldPlace = ini_int(L"WorldPlacement", 1, 0, PLACE_COUNT - 1);
+    S.worldSpread = ini_int(L"WorldSideAngle", 35, 10, 80);
+    S.worldFollow = ini_int(L"WorldFollow", 1, 0, FOLLOW_COUNT - 1);
+    S.worldFollowSpeed = ini_int(L"WorldFollowSpeed", 30, 1, 100);
+    S.worldFloat = ini_int(L"WorldFloat", 1, 0, 1);
+    S.worldKeep = ini_int(L"WorldKeepInView", 1, 0, 1);
+    S.background = ini_int(L"Background", 0, 0, 1);
+    S.bgOpacity = ini_int(L"BackgroundOpacity", 45, 10, 90);
+    S.widget = ini_int(L"Widget", 1, 0, 1);
+    S.widgetCorner = ini_int(L"WidgetCorner", 0, 0, 4);   // 4 = dragged by hand (WidgetX / WidgetY)
+    S.widgetX = ini_int(L"WidgetX", 0, 0, 1000);
+    S.fontWeight = ini_int(L"FontWeight", 1, 0, WEIGHT_COUNT - 1);
+    S.caps = ini_int(L"Capitals", 0, 0, 1);
+    S.widgetProgress = ini_int(L"WidgetProgress", 1, 0, 1);
+    // Font: a name from FONTS (older versions wrote "Segoe UI Semibold" = Segoe UI, semibold).
+    S.fontId = 0;
+    for (int i = 0; i < FONT_COUNT; i++) if (!_wcsicmp(S.font, FONTS[i])) S.fontId = i;           // share of the free space, 1000 = right / bottom edge
+    S.widgetY = ini_int(L"WidgetY", 0, 0, 1000);
+    S.widgetSize = ini_int(L"WidgetSize", 100, 50, 200);
+    S.widgetCover = ini_int(L"WidgetCover", 1, 0, 1);
+    S.widgetStyle = ini_int(L"WidgetStyle", 0, 0, WSTYLE_COUNT - 1);
+    S.lobby = ini_int(L"MenuLyrics", 0, 0, 1);
+    S.lobbyLook = ini_int(L"MenuLyricsLook", 0, 0, LOBBY_COUNT - 1);
+    GetPrivateProfileStringW(L"SkyLyrics", L"Font", L"Segoe UI Semibold", S.font, 64, g_ini);
+    settings_save();   // writes missing keys and the v2 migration
+    sl_log("settings: %ls (mode %ls, style %d, palette %d)", g_ini, MODE_IDS[S.mode], S.style, S.palette);
+}
+
+// ---------------------------------------------------------------- GL
+typedef unsigned int GLenum, GLuint, GLbitfield;
+typedef int GLint, GLsizei;
+typedef unsigned char GLboolean;
+typedef float GLfloat;
+typedef char GLchar;
+
+#define GL_TRIANGLE_STRIP 0x0005
+#define GL_ONE 1
+#define GL_ZERO 0
+#define GL_ONE_MINUS_SRC_ALPHA 0x0303
+#define GL_GREATER 0x0204
+#define GL_GEQUAL 0x0206
+#define GL_CULL_FACE 0x0B44
+#define GL_DEPTH_TEST 0x0B71
+#define GL_DEPTH_WRITEMASK 0x0B72
+#define GL_DEPTH_FUNC 0x0B74
+#define GL_STENCIL_TEST 0x0B90
+#define GL_VIEWPORT 0x0BA2
+#define GL_BLEND 0x0BE2
+#define GL_SCISSOR_BOX 0x0C10
+#define GL_SCISSOR_TEST 0x0C11
+#define GL_COLOR_WRITEMASK 0x0C23
+#define GL_UNPACK_ROW_LENGTH 0x0CF2
+#define GL_UNPACK_ALIGNMENT 0x0CF5
+#define GL_TEXTURE_2D 0x0DE1
+#define GL_UNSIGNED_BYTE 0x1401
+#define GL_RED 0x1903
+#define GL_LINEAR 0x2601
+#define GL_TEXTURE_MAG_FILTER 0x2800
+#define GL_TEXTURE_MIN_FILTER 0x2801
+#define GL_TEXTURE_WRAP_S 0x2802
+#define GL_TEXTURE_WRAP_T 0x2803
+#define GL_FUNC_ADD 0x8006
+#define GL_BLEND_EQUATION_RGB 0x8009
+#define GL_TEXTURE_BINDING_2D 0x8069
+#define GL_BGRA 0x80E1
+#define GL_BLEND_DST_RGB 0x80C8
+#define GL_BLEND_SRC_RGB 0x80C9
+#define GL_BLEND_DST_ALPHA 0x80CA
+#define GL_BLEND_SRC_ALPHA 0x80CB
+#define GL_CLAMP_TO_EDGE 0x812F
+#define GL_R8 0x8229
+#define GL_RG 0x8227
+#define GL_RG8 0x822B
+#define GL_RGBA8 0x8058
+#define GL_TEXTURE0 0x84C0
+#define GL_ACTIVE_TEXTURE 0x84E0
+#define GL_VERTEX_ARRAY_BINDING 0x85B5
+#define GL_BLEND_EQUATION_ALPHA 0x883D
+#define GL_PIXEL_UNPACK_BUFFER 0x88EC
+#define GL_PIXEL_UNPACK_BUFFER_BINDING 0x88EF
+#define GL_FRAGMENT_SHADER 0x8B30
+#define GL_VERTEX_SHADER 0x8B31
+#define GL_COMPILE_STATUS 0x8B81
+#define GL_LINK_STATUS 0x8B82
+#define GL_CURRENT_PROGRAM 0x8B8D
+#define GL_SAMPLER_BINDING 0x8919
+#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+
+#define GL_FUNCS(X) \
+    X(void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
+    X(void, glAttachShader, (GLuint, GLuint)) \
+    X(GLint, glGetUniformLocation, (GLuint, const GLchar *)) \
+    X(void, glProgramUniformMatrix4fv, (GLuint, GLint, GLsizei, GLboolean, const GLfloat *)) \
+    X(void, glUseProgram, (GLuint)) \
+    X(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *)) \
+    X(void, glDrawArrays, (GLenum, GLint, GLsizei)) \
+    X(GLuint, glCreateShader, (GLenum)) \
+    X(void, glCompileShader, (GLuint)) \
+    X(void, glGetShaderiv, (GLuint, GLenum, GLint *)) \
+    X(void, glGetShaderInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
+    X(GLuint, glCreateProgram, (void)) \
+    X(void, glLinkProgram, (GLuint)) \
+    X(void, glGetProgramiv, (GLuint, GLenum, GLint *)) \
+    X(void, glGetProgramInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
+    X(void, glUniform1i, (GLint, GLint)) \
+    X(void, glUniform1f, (GLint, GLfloat)) \
+    X(void, glUniform2f, (GLint, GLfloat, GLfloat)) \
+    X(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
+    X(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
+    X(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
+    X(void, glGenVertexArrays, (GLsizei, GLuint *)) \
+    X(void, glBindVertexArray, (GLuint)) \
+    X(void, glGenTextures, (GLsizei, GLuint *)) \
+    X(void, glBindTexture, (GLenum, GLuint)) \
+    X(void, glActiveTexture, (GLenum)) \
+    X(void, glBindSampler, (GLuint, GLuint)) \
+    X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
+    X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
+    X(void, glTexParameteri, (GLenum, GLenum, GLint)) \
+    X(void, glPixelStorei, (GLenum, GLint)) \
+    X(void, glBindBuffer, (GLenum, GLuint)) \
+    X(void, glGetIntegerv, (GLenum, GLint *)) \
+    X(void, glGetIntegeri_v, (GLenum, GLuint, GLint *)) \
+    X(void, glGetBooleanv, (GLenum, GLboolean *)) \
+    X(void, glGetBooleani_v, (GLenum, GLuint, GLboolean *)) \
+    X(GLboolean, glIsEnabled, (GLenum)) \
+    X(GLboolean, glIsEnabledi, (GLenum, GLuint)) \
+    X(void, glEnable, (GLenum)) \
+    X(void, glDisable, (GLenum)) \
+    X(void, glEnablei, (GLenum, GLuint)) \
+    X(void, glDisablei, (GLenum, GLuint)) \
+    X(void, glBlendFuncSeparatei, (GLuint, GLenum, GLenum, GLenum, GLenum)) \
+    X(void, glBlendEquationSeparatei, (GLuint, GLenum, GLenum)) \
+    X(void, glColorMaski, (GLuint, GLboolean, GLboolean, GLboolean, GLboolean)) \
+    X(void, glDepthMask, (GLboolean)) \
+    X(void, glBindFramebuffer, (GLenum, GLuint)) \
+    X(void, glViewport, (GLint, GLint, GLsizei, GLsizei)) \
+    X(void, glScissor, (GLint, GLint, GLsizei, GLsizei))
+
+#define X_DECL(ret, name, args) typedef ret (APIENTRY *PFN_##name) args; static PFN_##name name##_;
+GL_FUNCS(X_DECL)
+
+// ---------------------------------------------------------------- sky detection (game thread)
+static GLuint g_skyShaders[8];
+static int g_nSkyShaders;
+static GLuint g_skyProg;
+static GLint g_skyMvpLoc = -1;
+static GLuint g_curProg;
+static float g_mvp[16];
+static bool g_haveMvp;
+static unsigned g_frame, g_skyFrame = 0xFFFFFFF0u;
+static int g_skyDrawsThisFrame;
+
+static bool has_marker(const char *s, GLint len)
+{
+    static const char marker[] = "uStarsTexture";
+    size_t m = sizeof marker - 1;
+    if (!s) return false;
+    if (len < 0) return strstr(s, marker) != NULL;
+    for (GLint i = 0; i + (GLint)m <= len; i++)
+        if (s[i] == 'u' && !memcmp(s + i, marker, m)) return true;
+    return false;
+}
+
+static bool is_sky_shader(GLuint sh)
+{
+    for (int i = 0; i < g_nSkyShaders; i++) if (g_skyShaders[i] == sh) return true;
+    return false;
+}
+
+static void APIENTRY hk_glShaderSource(GLuint sh, GLsizei n, const GLchar *const *s, const GLint *len)
+{
+    bool sky = false;
+    for (GLsizei i = 0; i < n && !sky; i++) sky = has_marker(s[i], len ? len[i] : -1);
+    for (int i = 0; i < g_nSkyShaders; i++)   // shader ids are reused after delete
+        if (g_skyShaders[i] == sh) g_skyShaders[i--] = g_skyShaders[--g_nSkyShaders];
+    if (sky && g_nSkyShaders < 8) g_skyShaders[g_nSkyShaders++] = sh;
+    glShaderSource_(sh, n, s, len);
+}
+
+static void APIENTRY hk_glAttachShader(GLuint prog, GLuint sh)
+{
+    if (is_sky_shader(sh) && g_skyProg != prog) {
+        g_skyProg = prog;
+        g_skyMvpLoc = -1;
+        g_haveMvp = false;
+        sl_log("sky program found: %u", prog);
+    }
+    glAttachShader_(prog, sh);
+}
+
+static GLint APIENTRY hk_glGetUniformLocation(GLuint prog, const GLchar *name)
+{
+    GLint loc = glGetUniformLocation_(prog, name);
+    if (prog && prog == g_skyProg && name && !strcmp(name, "uMVPMatrix")) {
+        g_skyMvpLoc = loc;
+        sl_log("sky uMVPMatrix location: %d", loc);
+    }
+    return loc;
+}
+
+static void APIENTRY hk_glProgramUniformMatrix4fv(GLuint prog, GLint loc, GLsizei count, GLboolean tr, const GLfloat *v)
+{
+    if (prog == g_skyProg && loc >= 0 && loc == g_skyMvpLoc && v && count >= 1) {
+        for (int c = 0; c < 4; c++)
+            for (int r = 0; r < 4; r++) g_mvp[c * 4 + r] = tr ? v[r * 4 + c] : v[c * 4 + r];
+        g_haveMvp = true;
+    }
+    glProgramUniformMatrix4fv_(prog, loc, count, tr, v);
+}
+
+static void APIENTRY hk_glUseProgram(GLuint prog)
+{
+    g_curProg = prog;
+    glUseProgram_(prog);
+}
+
+static void sky_after_draw(void);
+
+static void APIENTRY hk_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *idx)
+{
+    glDrawElements_(mode, count, type, idx);
+    if (g_curProg && g_curProg == g_skyProg) sky_after_draw();
+}
+
+static void APIENTRY hk_glDrawArrays(GLenum mode, GLint first, GLsizei count)
+{
+    glDrawArrays_(mode, first, count);
+    if (g_curProg && g_curProg == g_skyProg) sky_after_draw();
+}
+
+// ---------------------------------------------------------------- shaders
+// Quad from gl_VertexID; uExpand grows it around the text so wave / arc / rise styles
+// have room to move. vUV is text space: 0..1 covers the text texture.
+static const char *VS =
+    "#version 330 core\n"
+    "uniform int uSky; uniform vec4 uRect; uniform mat4 uMVP; uniform vec2 uExpand; uniform vec2 uSub;\n"
+    "uniform vec3 uC; uniform vec3 uR; uniform vec3 uU; uniform float uZ;\n"
+    "out vec2 vUV;\n"
+    "void main() {\n"
+    "  vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));\n"
+    "  vUV = (vec2(c.x, 1.0 - c.y) - 0.5) * uExpand + 0.5;\n"
+    "  vUV.x = mix(uSub.x, uSub.y, vUV.x);\n"
+    "  vec2 s = (c * 2.0 - 1.0) * uExpand;\n"
+    "  if (uSky == 1) {\n"
+    "    vec4 p = uMVP * vec4(uC + uR * s.x + uU * s.y, 0.0);\n"
+    "    gl_Position = vec4(p.xy, p.w * uZ, p.w);\n"
+    "  } else if (uSky == 3) gl_Position = uMVP * vec4(uC + uR * s.x + uU * s.y, 1.0);\n"
+    "  else if (uSky == 2) gl_Position = vec4((uC + uR * s.x + uU * s.y).xy, 0.0, 1.0);\n"
+    "  else gl_Position = vec4(mix(uRect.xy, uRect.zw, c), 0.0, 1.0);\n"
+    "}\n";
+
+static const char *FS =
+    "#version 330 core\n"
+    "uniform sampler2D uTex; uniform vec2 uUVMax; uniform vec2 uTexel; uniform vec2 uSub;\n"
+    "uniform int uStyle; uniform int uMenu; uniform vec3 uColA; uniform vec3 uColB;\n"
+    "uniform float uBright; uniform float uAlpha; uniform float uOutline; uniform float uGlow;\n"
+    "uniform float uTime; uniform float uProgress; uniform float uSince; uniform float uAspect;\n"
+    "uniform vec2 uUVOff; uniform vec4 uBars; uniform vec4 uProgRect; uniform float uProgVal;\n"
+    "in vec2 vUV; layout(location = 0) out vec4 oColor;\n"
+    "float S(vec2 uv) {\n"
+    "  if (uv.x < uSub.x || uv.y < 0.0 || uv.x > uSub.y || uv.y > 1.0) return 0.0;\n"
+    "  return texture(uTex, uUVOff + uv * uUVMax).r;\n"
+    "}\n"
+    "float B(vec2 uv) {\n"   // soft blurred copy of the text (green channel, made on the CPU)
+    "  if (uv.x < uSub.x || uv.y < 0.0 || uv.x > uSub.y || uv.y > 1.0) return 0.0;\n"
+    "  return texture(uTex, uUVOff + uv * uUVMax).g;\n"
+    "}\n"
+    "vec3 hue(float h) { return clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); }\n"
+    "void main() {\n"
+    "  if (uMenu == 1) {\n"   // menu / widget panel; uBars = equaliser rect in panel space
+    "    vec4 m = texture(uTex, vUV * uUVMax);\n"
+    "    if (uBars.z > uBars.x && vUV.x > uBars.x && vUV.x < uBars.z && vUV.y > uBars.y && vUV.y < uBars.w) {\n"
+    "      float fx = (vUV.x - uBars.x) / (uBars.z - uBars.x) * 4.0, i = floor(fx);\n"
+    "      float h = 0.2 + 0.8 * abs(sin(uTime * (2.1 + i * 0.83) + i * 1.9)) * uProgress;\n"
+    "      if (fract(fx) < 0.62 && (uBars.w - vUV.y) / (uBars.w - uBars.y) < h) m = vec4(0.36, 0.86, 0.45, 1.0);\n"
+    "    }\n"
+    "    if (uProgRect.z > uProgRect.x && vUV.x > uProgRect.x && vUV.x < uProgRect.z && vUV.y > uProgRect.y && vUV.y < uProgRect.w) {\n"
+    "      float a = (vUV.x - uProgRect.x) / (uProgRect.z - uProgRect.x) < uProgVal ? 0.92 : 0.24;\n"
+    "      m = vec4(mix(m.rgb, vec3(1.0), a), max(m.a, a));\n"
+    "    }\n"
+    "    oColor = vec4(m.rgb * m.a, m.a) * uAlpha; return;\n"
+    "  }\n"
+    "  if (uMenu == 2) {\n"   // rounded dark box behind the text; uAspect = box width / height
+    "    vec2 p = (vUV - 0.5) * vec2(uAspect, 1.0), q = abs(p) - (vec2(uAspect, 1.0) * 0.5 - 0.3);\n"
+    "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.3;\n"
+    "    float al = (1.0 - smoothstep(-0.03, 0.03, d)) * uAlpha;\n"
+    "    oColor = vec4(vec3(0.02, 0.02, 0.035) * al, al); return;\n"
+    "  }\n"
+    "  vec2 uv = vUV; float t = uTime; float appear = 1.0;\n"
+    "  if (uStyle == 3) uv.y += sin(uv.x * uAspect * 1.3 - t * 3.0) * 0.09;\n"            // wave
+    "  if (uStyle == 9) uv.y -= (uv.x - 0.5) * (uv.x - 0.5) * 0.9 - 0.11;\n"              // arc
+    "  if (uStyle == 10) uv = (uv - 0.5) / (1.0 + 0.06 * sin(t * 6.2832)) + 0.5;\n"     // pulse
+    "  if (uStyle == 11) { float k = clamp(uSince / 450.0, 0.0, 1.0);\n"                 // rise
+    "    uv.y -= (1.0 - k) * (1.0 - k) * 0.45; appear = k; }\n"
+    "  float x = uv.x;\n"
+    "  if (uStyle == 4) { float r = clamp(uSince / 900.0, 0.0, 1.0) * 1.08;\n"            // typewriter
+    "    appear = 1.0 - smoothstep(r - 0.06, r, x); }\n"
+    "  float a = S(uv);\n"
+    "  float o = 0.0;\n"
+    "  for (int i = 0; i < 8; i++) { float an = float(i) * 0.7853982;\n"
+    "    o = max(o, S(uv + vec2(cos(an), sin(an)) * uTexel * 3.0)); }\n"
+    "  vec3 base = uColA;\n"
+    "  if (uStyle == 2) base = x < uProgress ? uColB : uColA * 0.6;\n"                    // karaoke
+    "  if (uStyle == 5) base = hue(x * 0.8 - t * 0.15);\n"                               // rainbow
+    "  if (uStyle == 6) base = mix(uColA, uColB, x);\n"                                  // gradient
+    "  if (uStyle == 8) base = uColA + vec3(0.9) * (1.0 - smoothstep(0.0, 0.12, abs(x - (fract(t * 0.35) * 1.6 - 0.3))));\n"
+    "  if (uStyle == 13) base = mix(vec3(0.2, 1.0, 0.6), vec3(0.65, 0.35, 1.0), 0.5 + 0.5 * sin(x * 6.0 - t * 1.5 + uv.y * 2.0));\n"
+    "  float al; vec3 col;\n"
+    "  if (uStyle == 7) {\n"                                                              // neon tube
+    "    float g = B(uv) * (0.95 + 0.05 * sin(t * 23.0) * sin(t * 7.0)) * 0.6, rim = o * 0.8;\n"
+    "    vec3 core = mix(uColA, vec3(1.0), smoothstep(0.6, 1.0, a));\n"
+    "    float h = max(rim, g);\n"
+    "    al = max(a, h);\n"
+    "    col = (core * a + uColA * h * (1.0 - a)) / max(al, 1e-4);\n"
+    "  } else if (uGlow > 0.0) {\n"                                                       // glow
+    "    float g = B(uv) * uGlow * 0.55;\n"
+    "    al = max(a, max(g, o * uOutline * 0.5));\n"
+    "    col = (base * a + uColB * g * (1.0 - a)) / max(al, 1e-4);\n"
+    "  } else if (uStyle == 12) {\n"                                                      // coloured drop shadow
+    "    float sh = 0.0;\n"
+    "    for (int i = 1; i <= 6; i++) sh = max(sh, S(uv - vec2(float(i), float(i)) * uTexel));\n"
+    "    al = max(a, sh);\n"
+    "    col = (base * a + uColB * 0.6 * sh * (1.0 - a)) / max(al, 1e-4);\n"
+    "  } else {\n"
+    "    al = max(a, o * uOutline);\n"
+    "    col = base * (a / max(max(a, o), 1e-4));\n"
+    "  }\n"
+    "  al *= uAlpha * appear;\n"
+    "  oColor = vec4(col * uBright * al, al);\n"
+    "}\n";
+
+// ---------------------------------------------------------------- renderer state
+#define TEX_W 2048
+#define TEX_H 128          // one line; the texture holds two: the line, then the next line
+#define TEX_ROWS (2 * TEX_H)
+#define PAD 14
+#define MENU_W 760
+#define MENU_PAD 24
+#define SEARCH_X0 300
+#define CLOSE_X0 (MENU_W - 60)
+#define TAB_Y 92
+#define TAB_H 40
+#define LIST_Y 148
+#define ROW_H 48
+#define LIST_H (6 * ROW_H)
+#define CTRL_X0 400
+#define TRACK_X1 (MENU_W - MENU_PAD - 104)
+#define PREV_Y (LIST_Y + LIST_H + 12)
+#define PREV_H 112
+#define MENU_H (PREV_Y + PREV_H + 52)
+#define WID_W 460
+#define WID_H 104
+#define UI_MAX_W 1856       // panel textures hold the menu up to scale 2, the widget up to 4
+#define UI_MAX_H 1232
+#define WID_TEX_H 448
+static bool g_glTried, g_ready;
+static GLuint g_prog, g_vao, g_tex, g_menuTex, g_widTex;
+static GLint u_prect, u_pval, u_uvoff, u_bars, u_glow, u_sub, u_sky, u_rect, u_mvp, u_expand, u_c, u_r, u_u, u_z, u_tex, u_uvmax, u_texel, u_style, u_menu,
+    u_colA, u_colB, u_bright, u_alpha, u_outline, u_time, u_progress, u_since, u_aspect;
+static int g_textW, g_textH;          // size of the text in the texture, 0 = nothing
+static int g_nextW, g_nextH;          // next line (texture rows TEX_H..), 0 = none
+static float g_alpha, g_progress, g_since;
+static float g_fwdX = 0, g_fwdZ = -1; // smoothed horizontal camera direction
+static float g_camX = 0, g_camZ = -1; // camera direction now (horizontal)
+static float g_ancX = 0, g_ancZ = -1; // "around you": heading the line hangs off (per follow mode)
+static float g_lineSide, g_lineJit;   // side (-1 left, 0 ahead, +1 right) and a small angle (rad) per line
+static unsigned g_rng = 0x2545F491u;
+static double g_qpcToMs, g_startMs, g_lastMs, g_fadeStart, g_toastUntil;
+static bool g_menuOpen, g_menuDirty;
+static int g_menuSel = -1;
+
+static double now_ms(void)
+{
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * g_qpcToMs;
+}
+
+static GLuint compile(GLenum type, const char *src)
+{
+    GLuint sh = glCreateShader_(type);
+    glShaderSource_(sh, 1, &src, NULL);
+    glCompileShader_(sh);
+    GLint ok = 0;
+    glGetShaderiv_(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char msg[1024];
+        glGetShaderInfoLog_(sh, sizeof msg, NULL, msg);
+        sl_log("shader compile failed: %s", msg);
+        return 0;
+    }
+    return sh;
+}
+
+static GLuint make_texture(GLint internal, int w, int h, GLenum format)
+{
+    GLuint tex;
+    glGenTextures_(1, &tex);
+    glBindTexture_(GL_TEXTURE_2D, tex);
+    glTexImage2D_(GL_TEXTURE_2D, 0, internal, w, h, 0, format, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri_(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri_(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri_(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri_(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return tex;
+}
+
+static void gl_init(void)
+{
+    g_glTried = true;
+#define X_LOAD(ret, name, args) if (!name##_) name##_ = (PFN_##name)r_GetProcAddress(#name); \
+    if (!name##_) { sl_log("missing GL function %s", #name); return; }
+    GL_FUNCS(X_LOAD)
+
+    GLuint vs = compile(GL_VERTEX_SHADER, VS), fs = compile(GL_FRAGMENT_SHADER, FS);
+    if (!vs || !fs) return;
+    GLint prevProg = 0, prevVao = 0, prevActive = 0, prevTex = 0, prevUnpack = 0;
+    glGetIntegerv_(GL_CURRENT_PROGRAM, &prevProg);
+    glGetIntegerv_(GL_VERTEX_ARRAY_BINDING, &prevVao);
+    glGetIntegerv_(GL_ACTIVE_TEXTURE, &prevActive);
+
+    g_prog = glCreateProgram_();
+    glAttachShader_(g_prog, vs);
+    glAttachShader_(g_prog, fs);
+    glLinkProgram_(g_prog);
+    GLint ok = 0;
+    glGetProgramiv_(g_prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char msg[1024];
+        glGetProgramInfoLog_(g_prog, sizeof msg, NULL, msg);
+        sl_log("program link failed: %s", msg);
+        return;
+    }
+#define LOC(v, n) v = glGetUniformLocation_(g_prog, n);
+    LOC(u_prect, "uProgRect") LOC(u_pval, "uProgVal") LOC(u_uvoff, "uUVOff") LOC(u_bars, "uBars") LOC(u_glow, "uGlow") LOC(u_sub, "uSub")LOC(u_sky, "uSky") LOC(u_rect, "uRect") LOC(u_mvp, "uMVP") LOC(u_expand, "uExpand") LOC(u_c, "uC")
+    LOC(u_r, "uR") LOC(u_u, "uU") LOC(u_z, "uZ") LOC(u_tex, "uTex") LOC(u_uvmax, "uUVMax")
+    LOC(u_texel, "uTexel") LOC(u_style, "uStyle") LOC(u_menu, "uMenu") LOC(u_colA, "uColA")
+    LOC(u_colB, "uColB") LOC(u_bright, "uBright") LOC(u_alpha, "uAlpha") LOC(u_outline, "uOutline")
+    LOC(u_time, "uTime") LOC(u_progress, "uProgress") LOC(u_since, "uSince") LOC(u_aspect, "uAspect")
+    glUseProgram_(g_prog);
+    glUniform1i_(u_tex, 15);
+    glUseProgram_((GLuint)prevProg);
+
+    glGenVertexArrays_(1, &g_vao);   // core profile needs a VAO even without attributes
+    glBindVertexArray_(g_vao);
+    glBindVertexArray_((GLuint)prevVao);
+
+    glActiveTexture_(GL_TEXTURE0 + 15);
+    glGetIntegerv_(GL_TEXTURE_BINDING_2D, &prevTex);
+    glGetIntegerv_(GL_PIXEL_UNPACK_BUFFER_BINDING, &prevUnpack);
+    glBindBuffer_(GL_PIXEL_UNPACK_BUFFER, 0);
+    g_tex = make_texture(GL_RG8, TEX_W, TEX_ROWS, GL_RG);   // r = text, g = blurred text
+    g_menuTex = make_texture(GL_RGBA8, UI_MAX_W, UI_MAX_H, GL_BGRA);
+    g_widTex = make_texture(GL_RGBA8, UI_MAX_W, WID_TEX_H, GL_BGRA);
+    glBindTexture_(GL_TEXTURE_2D, (GLuint)prevTex);
+    glBindBuffer_(GL_PIXEL_UNPACK_BUFFER, (GLuint)prevUnpack);
+    glActiveTexture_((GLenum)prevActive);
+    g_ready = true;
+    sl_log("renderer ready");
+}
+
+// Uploads tightly packed pixels into the top-left of a texture on unit 15, state restored.
+static void upload_at(GLuint tex, int y, int w, int h, GLenum format, const void *pixels)
+{
+    GLint prevActive = 0, prevTex = 0, prevUnpack = 0, prevAlign = 0, prevRow = 0;
+    glGetIntegerv_(GL_ACTIVE_TEXTURE, &prevActive);
+    glActiveTexture_(GL_TEXTURE0 + 15);
+    glGetIntegerv_(GL_TEXTURE_BINDING_2D, &prevTex);
+    glGetIntegerv_(GL_PIXEL_UNPACK_BUFFER_BINDING, &prevUnpack);
+    glGetIntegerv_(GL_UNPACK_ALIGNMENT, &prevAlign);
+    glGetIntegerv_(GL_UNPACK_ROW_LENGTH, &prevRow);
+    glBindBuffer_(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei_(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei_(GL_UNPACK_ROW_LENGTH, 0);
+    glBindTexture_(GL_TEXTURE_2D, tex);
+    glTexSubImage2D_(GL_TEXTURE_2D, 0, 0, y, w, h, format, GL_UNSIGNED_BYTE, pixels);
+    glBindTexture_(GL_TEXTURE_2D, (GLuint)prevTex);
+    glPixelStorei_(GL_UNPACK_ROW_LENGTH, prevRow);
+    glPixelStorei_(GL_UNPACK_ALIGNMENT, prevAlign);
+    glBindBuffer_(GL_PIXEL_UNPACK_BUFFER, (GLuint)prevUnpack);
+    glActiveTexture_((GLenum)prevActive);
+}
+
+static void upload(GLuint tex, int w, int h, GLenum format, const void *pixels) { upload_at(tex, 0, w, h, format, pixels); }
+
+// ---- GDI canvases (render thread, only when something changes)
+typedef struct { HDC dc; HBITMAP bmp; unsigned char *bits; int w, h; } Canvas;
+
+static bool canvas_init(Canvas *c, int w, int h)
+{
+    if (c->dc) return c->bits != NULL;
+    c->dc = CreateCompatibleDC(NULL);
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;   // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    c->bmp = CreateDIBSection(c->dc, &bi, DIB_RGB_COLORS, (void **)&c->bits, NULL, 0);
+    if (!c->dc || !c->bmp || !c->bits) { sl_log("GDI canvas setup failed"); c->bits = NULL; return false; }
+    SelectObject(c->dc, c->bmp);
+    SetBkMode(c->dc, TRANSPARENT);
+    c->w = w; c->h = h;
+    return true;
+}
+
+static HFONT font(int px, int weight, const wchar_t *face)
+{
+    return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+}
+
+static Canvas g_textCanvas;
+static HFONT g_lyricFont;
+static unsigned char g_mask[TEX_W * TEX_H * 2];
+static unsigned short g_blurA[TEX_W * TEX_H], g_blurB[TEX_W * TEX_H];
+
+// Box blur of one row / column (radius R, running sum), src -> dst, n samples, stride st.
+#define BLUR_R 5
+static void box(const unsigned short *src, unsigned short *dst, int n, int st)
+{
+    int sum = 0;
+    for (int i = -BLUR_R; i <= BLUR_R; i++) if (i >= 0 && i < n) sum += src[i * st];
+    for (int i = 0; i < n; i++) {
+        dst[i * st] = (unsigned short)(sum / (2 * BLUR_R + 1));
+        int add = i + BLUR_R + 1, sub = i - BLUR_R;
+        if (add < n) sum += src[add * st];
+        if (sub >= 0) sum -= src[sub * st];
+    }
+}
+
+
+// Words of the shown line: pixel span in the text texture, start ms after the line start.
+#define MAX_WORDS 64
+typedef struct { float x0, x1, at, len; } Word;
+static Word g_w[MAX_WORDS];
+static int g_nw;
+static bool g_wordTimes;   // false = g_w[].at still needs the even spread (no word timing)
+static int g_shownIdx = -2;   // -2 = toast / nothing, -3 = menu preview
+static unsigned g_shownSerial;
+
+// Draws one line into the text canvas; returns false when there is nothing to draw.
+static bool draw_line(const wchar_t *text, int *pw, int *ph)
+{
+    if (!text || !text[0] || !g_ready || !canvas_init(&g_textCanvas, TEX_W, TEX_H)) return false;
+    Canvas *c = &g_textCanvas;
+    if (!g_lyricFont) {
+        g_lyricFont = font(78, WEIGHTS[S.fontWeight], FONTS[S.fontId]);
+        SelectObject(c->dc, g_lyricFont);
+        SetTextColor(c->dc, RGB(255, 255, 255));
+    }
+    RECT calc = { 0, 0, TEX_W - 2 * PAD, TEX_H };
+    DrawTextW(c->dc, text, -1, &calc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    int w = clampi(calc.right + 2 * PAD, 1, TEX_W), h = clampi(calc.bottom + 2 * PAD, 1, TEX_H);
+    memset(c->bits, 0, (size_t)TEX_W * TEX_H * 4);
+    RECT r = { PAD, PAD, w - PAD, h - PAD };
+    DrawTextW(c->dc, text, -1, &r, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    GdiFlush();
+    *pw = w;
+    *ph = h;
+    return true;
+}
+
+// The next line goes into rows TEX_H.. without the glow channel (drawn plain and smaller).
+static void upload_next(const wchar_t *text)
+{
+    int w, h;
+    g_nextW = 0;
+    if (!draw_line(text, &w, &h)) return;
+    const unsigned char *bits = g_textCanvas.bits;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) { g_mask[(y * w + x) * 2] = bits[(y * TEX_W + x) * 4 + 2]; g_mask[(y * w + x) * 2 + 1] = 0; }
+    upload_at(g_tex, TEX_H, w, h, GL_RG, g_mask);
+    g_nextW = w;
+    g_nextH = h;
+}
+
+static void upload_text(const wchar_t *text)
+{
+    int w, h;
+    g_textW = 0;
+    if (!draw_line(text, &w, &h)) return;
+    Canvas *c = &g_textCanvas;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) g_blurA[y * w + x] = c->bits[(y * TEX_W + x) * 4 + 2];
+    for (int i = 0; i < w * h; i++) g_mask[i * 2] = (unsigned char)g_blurA[i];
+    // Two box passes each way ~ a soft Gaussian halo for glow / neon (only when the line changes).
+    for (int pass = 0; pass < 2; pass++) {
+        for (int y = 0; y < h; y++) box(g_blurA + y * w, g_blurB + y * w, w, 1);
+        for (int x = 0; x < w; x++) box(g_blurB + x, g_blurA + x, h, w);
+    }
+    for (int i = 0; i < w * h; i++) { int v = g_blurA[i] * 2; g_mask[i * 2 + 1] = (unsigned char)(v > 255 ? 255 : v); }
+    upload(g_tex, w, h, GL_RG, g_mask);
+    g_textW = w;
+    g_textH = h;
+
+    // Word spans: extent of the prefix up to each word's start and end.
+    g_nw = 0;
+    for (int i = 0; text[i] && g_nw < MAX_WORDS;) {
+        if (text[i] == L' ') { i++; continue; }
+        int j = i;
+        while (text[j] && text[j] != L' ') j++;
+        SIZE a = { 0, 0 }, b = { 0, 0 };
+        if (i) GetTextExtentPoint32W(c->dc, text, i, &a);
+        GetTextExtentPoint32W(c->dc, text, j, &b);
+        if (PAD + b.cx > w - PAD) break;   // cut off by the ellipsis
+        g_w[g_nw++] = (Word){ (float)(PAD + a.cx), (float)(PAD + b.cx), 0, (float)(j - i) };
+        i = j;
+    }
+}
+
+// ---------------------------------------------------------------- menu
+// Window with a search box, tabs (rounded tiles), a scrolling list of settings (sliders,
+// switches, choices) and a live preview box (the text is drawn into it by the shader).
+// Mouse and keyboard: while it is open, input.c takes the SDL input away from the game.
+enum { K_CHOICE, K_SLIDER, K_TOGGLE };
+typedef struct {
+    int tab, kind;
+    const wchar_t *en, *pl;
+    int *v, lo, hi, step;
+    const wchar_t *unitEn, *unitPl;
+    const wchar_t *hintEn, *hintPl;   // one line in the footer while the row is pointed at
+} Row;
+static const Row ROWS[] = {
+    { 0, K_CHOICE, L"Show lyrics", L"Pokazuj tekst", &S.mode, 0, MODE_COUNT - 1, 1, NULL, NULL,
+      L"Where the lyrics show: in the sky, around you, on the screen, or not at all.",
+      L"Gdzie pokazywać tekst: na niebie, przy graczu, na ekranie albo wcale." },
+    { 0, K_SLIDER, L"Timing (+ = earlier)", L"Synchronizacja (+ = wcześniej)", &S.offsetMs, -5000, 5000, 50, L" ms", L" ms",
+      L"Move the lyrics earlier (+) or later (−) when they do not match the song.",
+      L"Przesuń tekst wcześniej (+) albo później (−), gdy nie zgadza się z piosenką." },
+    { 0, K_TOGGLE, L"In the main menu and loading", L"W menu głównym i przy wczytywaniu", &S.lobby, 0, 1, 1, NULL, NULL,
+      L"Shows the lyrics outside a world too: main menu, loading screens.",
+      L"Pokazuje tekst także poza światem: w menu głównym i na ekranach wczytywania." },
+    { 0, K_CHOICE, L"Look in the menu", L"Wygląd w menu", &S.lobbyLook, 0, LOBBY_COUNT - 1, 1, NULL, NULL,
+      L"How the lyrics look in the main menu and while loading.",
+      L"Jak wygląda tekst w menu głównym i podczas wczytywania." },
+    { 1, K_CHOICE, L"Preset", L"Preset", &S.preset, 0, PRESET_COUNT - 1, 1, NULL, NULL,
+      L"Ready-made looks: style, colours, next line, background and brightness in one click.",
+      L"Gotowe wyglądy: styl, kolory, następna linijka, tło i jasność jednym kliknięciem." },
+    { 1, K_CHOICE, L"Style", L"Styl", &S.style, 0, STYLE_COUNT - 1, 1, NULL, NULL,
+      L"How the line appears and moves.", L"Jak linijka się pojawia i porusza." },
+    { 1, K_CHOICE, L"Colours", L"Kolory", &S.palette, 0, PALETTE_COUNT, 1, NULL, NULL,
+      L"Main and accent colour of the text.", L"Główny i dodatkowy kolor tekstu." },
+    { 1, K_CHOICE, L"Font", L"Czcionka", &S.fontId, 0, FONT_COUNT - 1, 1, NULL, NULL,
+      L"Typeface of the lyrics.", L"Krój pisma tekstu piosenki." },
+    { 1, K_CHOICE, L"Weight", L"Grubość", &S.fontWeight, 0, WEIGHT_COUNT - 1, 1, NULL, NULL,
+      L"How bold the lyrics are.", L"Jak gruby (pogrubiony) jest tekst piosenki." },
+    { 1, K_TOGGLE, L"Capitals", L"Wielkie litery", &S.caps, 0, 1, 1, NULL, NULL,
+      L"Writes the lyrics in CAPITAL LETTERS.", L"Pisze tekst WIELKIMI LITERAMI." },
+    { 1, K_TOGGLE, L"Next line below", L"Następna linijka pod spodem", &S.nextLine, 0, 1, 1, NULL, NULL,
+      L"Shows the upcoming line, smaller, under the current one.", L"Pokazuje kolejną linijkę, mniejszą, pod obecną." },
+    { 1, K_TOGGLE, L"Background behind the text", L"Tło za tekstem", &S.background, 0, 1, 1, NULL, NULL,
+      L"A dark rounded box behind the text, easier to read on a bright sky.",
+      L"Ciemny, zaokrąglony prostokąt za tekstem, czytelniejszy na jasnym niebie." },
+    { 1, K_SLIDER, L"Background opacity", L"Krycie tła", &S.bgOpacity, 10, 90, 5, L"%", L"%",
+      L"How dark the box behind the text is.", L"Jak ciemny jest prostokąt za tekstem." },
+    { 1, K_SLIDER, L"Brightness", L"Jasność", &S.skyBrightness, 25, 400, 5, L"%", L"%",
+      L"Text brightness in the sky and around you (not on the screen).",
+      L"Jasność tekstu na niebie i przy graczu (nie dotyczy ekranu)." },
+    { 2, K_SLIDER, L"Size", L"Rozmiar", &S.skySize, 25, 300, 5, L"%", L"%",
+      L"Size of the text in the sky.", L"Wielkość tekstu na niebie." },
+    { 2, K_SLIDER, L"Height above the horizon", L"Wysokość nad horyzontem", &S.skyElevation, 5, 80, 1, L"°", L"°",
+      L"How high above the horizon the text hangs.", L"Jak wysoko nad horyzontem wisi tekst." },
+    { 3, K_CHOICE, L"Placement", L"Ustawienie", &S.worldPlace, 0, PLACE_COUNT - 1, 1, NULL, NULL,
+      L"Where each new line appears: ahead of you or to the sides.",
+      L"Gdzie pojawia się każda nowa linijka: przed tobą albo po bokach." },
+    { 3, K_SLIDER, L"Side angle", L"Kąt z boku", &S.worldSpread, 10, 80, 5, L"°", L"°",
+      L"How far to the side the lines appear.", L"Jak daleko z boku pojawiają się linijki." },
+    { 3, K_CHOICE, L"Following", L"Podążanie", &S.worldFollow, 0, FOLLOW_COUNT - 1, 1, NULL, NULL,
+      L"How the text follows when you turn around.", L"Jak tekst podąża, gdy się obracasz." },
+    { 3, K_SLIDER, L"Following speed", L"Szybkość podążania", &S.worldFollowSpeed, 1, 100, 1, L"%", L"%",
+      L"How quickly the text catches up in \"Glides after you\".",
+      L"Jak szybko tekst cię dogania w trybie „Płynie za tobą”." },
+    { 3, K_TOGGLE, L"Keep in view", L"Trzymaj w polu widzenia", &S.worldKeep, 0, 1, 1, NULL, NULL,
+      L"Never lets the text drift far from where you look.",
+      L"Nie pozwala, by tekst uciekł daleko od miejsca, w które patrzysz." },
+    { 3, K_TOGGLE, L"Gentle floating", L"Delikatne unoszenie", &S.worldFloat, 0, 1, 1, NULL, NULL,
+      L"The text bobs gently up and down.", L"Tekst lekko unosi się i opada." },
+    { 3, K_SLIDER, L"Distance", L"Odległość", &S.worldDistance, 2, 30, 1, L" blocks", L" bl.",
+      L"How far from you the text stands.", L"Jak daleko od ciebie stoi tekst." },
+    { 3, K_SLIDER, L"Height (eye level = 0)", L"Wysokość (oczy = 0)", &S.worldHeight, -30, 60, 1, L" blocks", L" bl.",
+      L"Height of the text compared to your eyes.", L"Wysokość tekstu względem twoich oczu." },
+    { 3, K_SLIDER, L"Size", L"Rozmiar", &S.worldSize, 25, 300, 5, L"%", L"%",
+      L"Size of the text around you.", L"Wielkość tekstu przy graczu." },
+    { 3, K_TOGGLE, L"Visible through walls", L"Widoczny przez ściany", &S.worldWalls, 0, 1, 1, NULL, NULL,
+      L"Shows the text even when blocks are in the way.", L"Pokazuje tekst, nawet gdy zasłaniają go bloki." },
+    { 4, K_SLIDER, L"Size", L"Rozmiar", &S.screenSize, 25, 300, 5, L"%", L"%",
+      L"Size of the text on the screen.", L"Wielkość tekstu na ekranie." },
+    { 4, K_SLIDER, L"Position from the top", L"Pozycja od góry", &S.screenY, 5, 95, 1, L"%", L"%",
+      L"How far down the screen the text sits.", L"Jak nisko na ekranie jest tekst." },
+    { 5, K_TOGGLE, L"Show what is playing", L"Pokazuj, co gra", &S.widget, 0, 1, 1, NULL, NULL,
+      L"A small panel with the cover, title and artist of the song.",
+      L"Mały panel z okładką, tytułem i wykonawcą piosenki." },
+    { 5, K_CHOICE, L"Look", L"Wygląd", &S.widgetStyle, 0, WSTYLE_COUNT - 1, 1, NULL, NULL,
+      L"Panel look: no background, glass, card or a single line.",
+      L"Wygląd panelu: bez tła, szkło, karta albo jedna linijka." },
+    { 5, K_CHOICE, L"Place", L"Miejsce", &S.widgetCorner, 0, 4, 1, NULL, NULL,
+      L"A corner, or drag the panel anywhere with the mouse while this menu is open.",
+      L"Róg ekranu albo przy otwartym menu chwyć panel myszką i przeciągnij go, gdzie chcesz." },
+    { 5, K_SLIDER, L"Size", L"Rozmiar", &S.widgetSize, 50, 200, 5, L"%", L"%",
+      L"Size of the panel.", L"Wielkość panelu." },
+    { 5, K_TOGGLE, L"Song progress", L"Pasek postępu", &S.widgetProgress, 0, 1, 1, NULL, NULL,
+      L"A thin line in the panel showing how far into the song you are.",
+      L"Cienka linia w panelu pokazująca, ile piosenki już minęło." },
+    { 5, K_TOGGLE, L"Album cover", L"Okładka", &S.widgetCover, 0, 1, 1, NULL, NULL,
+      L"Shows the album cover from your music player.", L"Pokazuje okładkę albumu z odtwarzacza." },
+};
+#define ROW_COUNT ((int)(sizeof ROWS / sizeof ROWS[0]))
+#define TAB_COUNT 6
+static const wchar_t *TAB_EN[TAB_COUNT] = { L"General", L"Look", L"Sky", L"Around you", L"Screen", L"Now playing" };
+static const wchar_t *TAB_PL[TAB_COUNT] = { L"Ogólne", L"Wygląd", L"Niebo", L"Przy graczu", L"Ekran", L"Teraz gra" };
+static const wchar_t *CORNER_EN[5] = { L"Top left", L"Top right", L"Bottom left", L"Bottom right", L"Your spot (dragged)" };
+static const wchar_t *CORNER_PL[5] = { L"Lewy górny róg", L"Prawy górny róg", L"Lewy dolny róg", L"Prawy dolny róg", L"Własne (przeciągnięte)" };
+
+static int g_menuTab;                  // g_menuSel: -1 = tab bar, else index in the shown list
+static wchar_t g_search[40];
+static bool g_searchFocus, g_dragWin;
+static int g_scroll, g_hover = -1, g_dragRow = -1;
+static int g_tabX0[TAB_COUNT], g_tabX1[TAB_COUNT];
+static float g_menuPX = -1, g_menuPY = -1;   // top-left in pixels, -1 = default place
+static float g_mX0, g_mY0, g_mScale = 1;     // where the menu was drawn last frame
+static int g_menuPW, g_menuPH, g_widPW, g_widPH;   // panel sizes in pixels (last render)
+static float g_wX0, g_wY0, g_wW, g_wH;              // where the widget was drawn (pixels), w = 0: not shown
+static float g_scrW = 1, g_scrH = 1;                // window size in pixels
+static bool g_dragWid;
+static float g_wDX, g_wDY;
+static float g_dragDX, g_dragDY;
+
+static bool contains_ci(const wchar_t *hay, const wchar_t *needle)
+{
+    wchar_t h[160], n[40];
+    wcsncpy(h, hay, 159); h[159] = 0;
+    wcsncpy(n, needle, 39); n[39] = 0;
+    CharLowerBuffW(h, (DWORD)wcslen(h));
+    CharLowerBuffW(n, (DWORD)wcslen(n));
+    return wcsstr(h, n) != NULL;
+}
+
+// The rows shown now: the tab's rows, or every row whose label / tab matches the search
+// (in both languages).
+static int menu_items(const Row **out)
+{
+    int n = 0;
+    for (int i = 0; i < ROW_COUNT; i++) {
+        const Row *r = &ROWS[i];
+        bool ok = !g_search[0] ? r->tab == g_menuTab :
+            contains_ci(r->pl, g_search) || contains_ci(r->en, g_search) ||
+            contains_ci(TAB_PL[r->tab], g_search) || contains_ci(TAB_EN[r->tab], g_search);
+        if (ok) out[n++] = r;
+    }
+    return n;
+}
+
+static void row_value(const Row *r, wchar_t *out, int cap)
+{
+    int v = *r->v;
+    if (r->v == &S.mode) _snwprintf(out, cap, L"%ls", TR(MODE_EN, MODE_PL)[v]);
+    else if (r->v == &S.style) _snwprintf(out, cap, L"%ls  %d/%d", TR(STYLE_EN, STYLE_PL)[v], v + 1, STYLE_COUNT);
+    else if (r->v == &S.palette) _snwprintf(out, cap, L"%ls", TR(PALETTE_EN, PALETTE_PL)[v]);
+    else if (r->v == &S.widgetCorner) _snwprintf(out, cap, L"%ls", TR(CORNER_EN, CORNER_PL)[v]);
+    else if (r->v == &S.fontId) _snwprintf(out, cap, L"%ls", FONTS[v]);
+    else if (r->v == &S.fontWeight) _snwprintf(out, cap, L"%ls", TR(WEIGHT_EN, WEIGHT_PL)[v]);
+    else if (r->v == &S.lobbyLook) _snwprintf(out, cap, L"%ls", TR(LOBBY_EN, LOBBY_PL)[v]);
+    else if (r->v == &S.widgetStyle) _snwprintf(out, cap, L"%ls", TR(WSTYLE_EN, WSTYLE_PL)[v]);
+    else if (r->v == &S.worldPlace) _snwprintf(out, cap, L"%ls", TR(PLACE_EN, PLACE_PL)[v]);
+    else if (r->v == &S.worldFollow) _snwprintf(out, cap, L"%ls", TR(FOLLOW_EN, FOLLOW_PL)[v]);
+    else if (r->v == &S.preset) _snwprintf(out, cap, L"%ls", TR(PRESET_EN, PRESET_PL)[v]);
+    else if (r->kind == K_TOGGLE) _snwprintf(out, cap, L"%ls", v ? TR(L"On", L"Wł.") : TR(L"Off", L"Wył."));
+    else if (r->v == &S.worldHeight) _snwprintf(out, cap, L"%+.1f%ls", v / 10.0, TR(r->unitEn, r->unitPl));
+    else if (r->v == &S.offsetMs) _snwprintf(out, cap, L"%+d%ls", v, TR(r->unitEn, r->unitPl));
+    else _snwprintf(out, cap, L"%d%ls", v, TR(r->unitEn, r->unitPl));
+    out[cap - 1] = 0;
+}
+
+// dir = -1 / +1; boost grows while a key is held. Choices wrap, numbers clamp.
+// New font / weight / capitals: the lyric font is made again and the line drawn again.
+static void font_reset(void)
+{
+    if (g_lyricFont) DeleteObject(g_lyricFont);
+    g_lyricFont = NULL;
+    wcsncpy(S.font, FONTS[S.fontId], 63);
+    S.font[63] = 0;
+    g_shownIdx = -2;
+}
+
+// Choosing a preset puts its look on; changing a look row by hand makes it "own settings".
+static void row_changed(const Row *r)
+{
+    if (r->v == &S.preset) {
+        const int *p = PRESETS[S.preset];
+        if (!S.preset) return;
+        S.style = p[0]; S.palette = p[1]; S.nextLine = p[2]; S.background = p[3]; S.bgOpacity = p[4]; S.skyBrightness = p[5];
+        S.fontId = p[6]; S.fontWeight = p[7]; S.caps = p[8];
+        font_reset();
+    } else if (r->tab == 1) {
+        S.preset = 0;
+        if (r->v == &S.fontId || r->v == &S.fontWeight || r->v == &S.caps) font_reset();
+    }
+}
+
+static void row_change(const Row *r, int dir, int boost)
+{
+    if (r->kind == K_SLIDER) *r->v = clampi(*r->v + dir * r->step * boost, r->lo, r->hi);
+    else { int n = r->hi - r->lo + 1; *r->v = r->lo + ((*r->v - r->lo + dir) % n + n) % n; }
+    row_changed(r);
+}
+
+static void slider_set(const Row *r, float x)   // x in menu units
+{
+    float k = (x - CTRL_X0) / (float)(TRACK_X1 - CTRL_X0);
+    k = k < 0 ? 0 : k > 1 ? 1 : k;
+    int steps = (int)(k * (r->hi - r->lo) / r->step + 0.5f);
+    int v = clampi(r->lo + steps * r->step, r->lo, r->hi);
+    if (v != *r->v) { *r->v = v; row_changed(r); }
+}
+
+// ---- UI renderer (menu, widget): antialiased rounded shapes and text with real alpha, drawn at
+// the screen's own pixel scale so nothing is stretched. Coordinates are in menu units (x U.s).
+// GDI only rasterises text: white on black into g_uiCanvas, read back as coverage. Runs only when
+// something changed, never per frame.
+
+
+static unsigned char g_uiPix[UI_MAX_W * UI_MAX_H * 4];   // straight-alpha BGRA, row stride = U.w
+static Canvas g_uiCanvas;
+static struct { int w, h; float s; int clipY0, clipY1; } U;
+
+static void ui_begin(int w, int h, float s)
+{
+    U.w = w < UI_MAX_W ? w : UI_MAX_W;
+    U.h = h < UI_MAX_H ? h : UI_MAX_H;
+    U.s = s;
+    U.clipY0 = 0;
+    U.clipY1 = U.h;
+    memset(g_uiPix, 0, (size_t)U.w * U.h * 4);
+}
+
+static void ui_clip(float y0, float y1)
+{
+    U.clipY0 = clampi((int)(y0 * U.s), 0, U.h);
+    U.clipY1 = clampi((int)(y1 * U.s + 0.5f), 0, U.h);
+}
+
+static void ui_px(int i, int b, int g, int r, int a)   // "over", a = 0..255
+{
+    if (a <= 0) return;
+    unsigned char *d = g_uiPix + i * 4;
+    int da = d[3] * (255 - a) / 255, oa = a + da;
+    d[0] = (unsigned char)((b * a + d[0] * da) / oa);
+    d[1] = (unsigned char)((g * a + d[1] * da) / oa);
+    d[2] = (unsigned char)((r * a + d[2] * da) / oa);
+    d[3] = (unsigned char)oa;
+}
+
+// Coverage of pixel (px, py) by a rounded box (pixel units); stroke > 0 = only an inner band.
+static float rr_cov(float px, float py, float cx, float cy, float hx, float hy, float rad, float stroke)
+{
+    float qx = fabsf(px - cx) - (hx - rad), qy = fabsf(py - cy) - (hy - rad), d;
+    if (qx > 0 || qy > 0) { float ax = fmaxf(qx, 0), ay = fmaxf(qy, 0); d = sqrtf(ax * ax + ay * ay) - rad; }
+    else d = fmaxf(qx, qy) - rad;
+    float c = fminf(1.0f, fmaxf(0.0f, 0.5f - d));
+    if (stroke > 0) c -= fminf(1.0f, fmaxf(0.0f, 0.5f - (d + stroke)));
+    return c;
+}
+
+static void ui_rect(float x0, float y0, float x1, float y1, float rad, float stroke, COLORREF col, int a)
+{
+    float s = U.s;
+    x0 *= s; y0 *= s; x1 *= s; y1 *= s; rad *= s; stroke *= s;
+    float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hx = (x1 - x0) / 2, hy = (y1 - y0) / 2;
+    if (hx <= 0 || hy <= 0) return;
+    rad = fminf(rad, fminf(hx, hy));
+    int ix0 = clampi((int)floorf(x0), 0, U.w), ix1 = clampi((int)ceilf(x1), 0, U.w);
+    int iy0 = clampi((int)floorf(y0), U.clipY0, U.clipY1), iy1 = clampi((int)ceilf(y1), U.clipY0, U.clipY1);
+    for (int y = iy0; y < iy1; y++)
+        for (int x = ix0; x < ix1; x++) {
+            float c = rr_cov(x + 0.5f, y + 0.5f, cx, cy, hx, hy, rad, stroke);
+            if (c > 0) ui_px(y * U.w + x, GetBValue(col), GetGValue(col), GetRValue(col), (int)(a * c + 0.5f));
+        }
+}
+
+static float ui_textw(HFONT f, const wchar_t *t)
+{
+    SIZE e = { 0, 0 };
+    SelectObject(g_uiCanvas.dc, f);
+    GetTextExtentPoint32W(g_uiCanvas.dc, t, (int)wcslen(t), &e);
+    return e.cx / U.s;
+}
+
+static void ui_text(HFONT f, const wchar_t *t, float x0, float y0, float x1, float y1, COLORREF col, int a, UINT fmt)
+{
+    Canvas *cv = &g_uiCanvas;
+    float s = U.s;
+    RECT r = { (LONG)(x0 * s), (LONG)(y0 * s), (LONG)(x1 * s + 0.5f), (LONG)(y1 * s + 0.5f) };
+    RECT c = { clampi(r.left, 0, U.w), clampi(r.top, 0, U.h), clampi(r.right, 0, U.w), clampi(r.bottom, 0, U.h) };
+    if (c.right <= c.left || c.bottom <= c.top || !t[0]) return;
+    FillRect(cv->dc, &c, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    SelectObject(cv->dc, f);
+    SetTextColor(cv->dc, RGB(255, 255, 255));
+    DrawTextW(cv->dc, t, -1, &r, fmt | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    GdiFlush();
+    int ya = c.top > U.clipY0 ? c.top : U.clipY0, yb = c.bottom < U.clipY1 ? c.bottom : U.clipY1;
+    for (int y = ya; y < yb; y++)
+        for (int x = c.left; x < c.right; x++) {
+            int cov = cv->bits[(y * cv->w + x) * 4 + 2];
+            if (cov) ui_px(y * U.w + x, GetBValue(col), GetGValue(col), GetRValue(col), cov * a / 255);
+        }
+}
+
+// Fonts follow the scale (re-made only when it changes).
+static HFONT F_TITLE, F_ROW, F_ROWB, F_SMALL, F_SMALLB, F_TAB, F_TABB, F_ICON, F_ICONS;
+static float g_fontScale;
+
+static void ui_fonts(float s)
+{
+    if (s == g_fontScale) return;
+    HFONT *all[] = { &F_TITLE, &F_ROW, &F_ROWB, &F_SMALL, &F_SMALLB, &F_TAB, &F_TABB, &F_ICON, &F_ICONS };
+    for (int i = 0; i < 9; i++) if (*all[i]) DeleteObject(*all[i]);
+    F_TITLE = font((int)(30 * s + 0.5f), FW_BOLD, L"Segoe UI");
+    F_ROW = font((int)(19 * s + 0.5f), FW_SEMIBOLD, L"Segoe UI");
+    F_ROWB = font((int)(19 * s + 0.5f), FW_BOLD, L"Segoe UI");
+    F_SMALL = font((int)(15 * s + 0.5f), FW_NORMAL, L"Segoe UI");
+    F_SMALLB = font((int)(14 * s + 0.5f), FW_BOLD, L"Segoe UI");
+    F_TAB = font((int)(17 * s + 0.5f), FW_SEMIBOLD, L"Segoe UI");
+    F_TABB = font((int)(17 * s + 0.5f), FW_BOLD, L"Segoe UI");
+    F_ICON = font((int)(16 * s + 0.5f), FW_NORMAL, L"Segoe MDL2 Assets");
+    F_ICONS = font((int)(12 * s + 0.5f), FW_NORMAL, L"Segoe MDL2 Assets");
+    g_fontScale = s;
+}
+
+static void menu_render(float s)
+{
+    if (!g_ready || !canvas_init(&g_uiCanvas, UI_MAX_W, UI_MAX_H)) return;
+    ui_fonts(s);
+    ui_begin((int)(MENU_W * s + 0.5f), (int)(MENU_H * s + 0.5f), s);
+    const COLORREF GOLD = RGB(242, 192, 102), INK = RGB(30, 21, 12), WHITE = RGB(255, 255, 255),
+        TEXT = RGB(238, 230, 218), SUB = RGB(166, 154, 138), WARM = RGB(255, 214, 150);
+
+    // Window
+    ui_rect(0, 0, MENU_W, MENU_H, 22, 0, RGB(18, 15, 13), 240);
+    ui_rect(0, 0, MENU_W, MENU_H, 22, 1.2f, WARM, 54);
+
+    // Title + version pill
+    ui_text(F_TITLE, L"SkyLyrics", MENU_PAD, 12, 260, 52, GOLD, 255, DT_VCENTER);
+    float vx = MENU_PAD + ui_textw(F_TITLE, L"SkyLyrics") + 10, vw = ui_textw(F_SMALLB, L"v" SL_VERSION) + 16;
+    ui_rect(vx, 23, vx + vw, 43, 10, 0, WHITE, 20);
+    ui_text(F_SMALLB, L"v" SL_VERSION, vx, 23, vx + vw, 43, SUB, 255, DT_CENTER | DT_VCENTER);
+
+    // Search field + close button
+    bool f = g_searchFocus;
+    ui_rect(SEARCH_X0, 14, CLOSE_X0 - 10, 50, 12, 0, WHITE, f ? 26 : 15);
+    if (f) ui_rect(SEARCH_X0, 14, CLOSE_X0 - 10, 50, 12, 1.5f, GOLD, 230);
+    ui_text(F_ICON, L"\xE721", SEARCH_X0 + 8, 14, SEARCH_X0 + 38, 50, f ? GOLD : SUB, 255, DT_CENTER | DT_VCENTER);
+    wchar_t field[64];
+    if (g_search[0]) _snwprintf(field, 64, f ? L"%ls|" : L"%ls", g_search);
+    else _snwprintf(field, 64, L"%ls", f ? L"|" : TR(L"Search settings", L"Szukaj ustawień"));
+    field[63] = 0;
+    ui_text(F_ROW, field, SEARCH_X0 + 40, 14, CLOSE_X0 - 22, 50, g_search[0] || f ? WHITE : SUB, 255, DT_VCENTER);
+    ui_rect(CLOSE_X0, 14, MENU_W - MENU_PAD, 50, 12, 0, WHITE, 15);
+    ui_text(F_ICON, L"\xE8BB", CLOSE_X0, 14, MENU_W - MENU_PAD, 50, TEXT, 255, DT_CENTER | DT_VCENTER);
+
+    // Now playing
+    wchar_t track[256];
+    np_track(track, 256);
+    ui_text(F_ROWB, L"♪", MENU_PAD, 56, MENU_PAD + 18, 82, GOLD, 255, DT_VCENTER);
+    ui_text(F_SMALLB, track[0] ? track : TR(L"Nothing is playing", L"Nic nie gra"), MENU_PAD + 22, 56, MENU_W - MENU_PAD, 82,
+        track[0] ? TEXT : SUB, 255, DT_VCENTER);
+
+    // Tabs: one segmented bar, the open tab is a gold pill
+    ui_rect(MENU_PAD, TAB_Y, MENU_W - MENU_PAD, TAB_Y + TAB_H, 13, 0, WHITE, 12);
+    float lw[TAB_COUNT], total = 0;
+    for (int i = 0; i < TAB_COUNT; i++) { lw[i] = ui_textw(F_TABB, TR(TAB_EN, TAB_PL)[i]); total += lw[i]; }
+    float extra = (MENU_W - 2 * MENU_PAD - 8 - total) / TAB_COUNT, x = MENU_PAD + 4;
+    for (int i = 0; i < TAB_COUNT; i++) {
+        float tw = lw[i] + extra;
+        g_tabX0[i] = (int)x; g_tabX1[i] = (int)(x + tw);
+        bool on = !g_search[0] && i == g_menuTab;
+        if (on) {
+            ui_rect(x, TAB_Y + 4, x + tw, TAB_Y + TAB_H - 4, 10, 0, GOLD, 255);
+            if (g_menuSel < 0) ui_rect(x - 2, TAB_Y + 2, x + tw + 2, TAB_Y + TAB_H - 2, 12, 1.5f, WHITE, 200);
+        }
+        ui_text(on ? F_TABB : F_TAB, TR(TAB_EN, TAB_PL)[i], x, TAB_Y, x + tw, TAB_Y + TAB_H, on ? INK : TEXT, on ? 255 : 210,
+            DT_CENTER | DT_VCENTER);
+        x += tw;
+    }
+
+    // Settings list
+    const Row *rows[ROW_COUNT];
+    int n = menu_items(rows);
+    ui_clip(LIST_Y, LIST_Y + LIST_H);
+    if (!n) ui_text(F_ROW, TR(L"Nothing matches", L"Brak wyników"), MENU_PAD, LIST_Y, MENU_W - MENU_PAD, LIST_Y + ROW_H, SUB, 255,
+        DT_CENTER | DT_VCENTER);
+    for (int i = 0; i < n; i++) {
+        const Row *r = rows[i];
+        float y0 = LIST_Y + i * ROW_H - g_scroll, y1 = y0 + ROW_H - 4, my = (y0 + y1) / 2;
+        if (y1 < LIST_Y || y0 > LIST_Y + LIST_H) continue;
+        bool on = i == g_menuSel, hover = i == g_hover;
+        if (on || hover) ui_rect(MENU_PAD - 10, y0, MENU_W - MENU_PAD + 10, y1, 12, 0, WHITE, on ? 20 : 10);
+        if (on) ui_rect(MENU_PAD - 10, y0 + 11, MENU_PAD - 6, y1 - 11, 2, 0, GOLD, 255);
+        if (i < n - 1 && !on && !hover && i + 1 != g_menuSel && i + 1 != g_hover)
+            ui_rect(MENU_PAD + 4, y1 + 1.5f, MENU_W - MENU_PAD - 4, y1 + 2.5f, 0, 0, WHITE, 12);
+        float lx = MENU_PAD + 8;
+        if (g_search[0]) {   // results from every tab: "Tab  ›  Label"
+            wchar_t pre[48];
+            _snwprintf(pre, 48, L"%ls  ›  ", TR(TAB_EN, TAB_PL)[r->tab]);
+            pre[47] = 0;
+            ui_text(F_ROW, pre, lx, y0, CTRL_X0 - 14, y1, SUB, 255, DT_VCENTER);
+            lx += ui_textw(F_ROW, pre);
+        }
+        ui_text(F_ROW, TR(r->en, r->pl), lx, y0, CTRL_X0 - 14, y1, on ? WHITE : TEXT, 255, DT_VCENTER);
+
+        wchar_t v[96];
+        row_value(r, v, 96);
+        float cx1 = MENU_W - MENU_PAD - 4;
+        if (r->kind == K_SLIDER) {
+            float k = fminf(1.0f, fmaxf(0.0f, (float)(*r->v - r->lo) / (float)(r->hi - r->lo))), kx = CTRL_X0 + k * (TRACK_X1 - CTRL_X0);
+            ui_rect(CTRL_X0, my - 3, TRACK_X1, my + 3, 3, 0, WHITE, 34);
+            ui_rect(CTRL_X0, my - 3, kx, my + 3, 3, 0, GOLD, on || hover ? 255 : 210);
+            if (on || hover) ui_rect(kx - 14, my - 14, kx + 14, my + 14, 14, 0, GOLD, 50);
+            ui_rect(kx - 9, my - 9, kx + 9, my + 9, 9, 0, RGB(252, 248, 242), 255);
+            ui_text(F_ROWB, v, TRACK_X1 + 10, y0, cx1, y1, on ? WHITE : GOLD, 255, DT_RIGHT | DT_VCENTER);
+        } else if (r->kind == K_TOGGLE) {
+            bool v1 = *r->v != 0;
+            float px1 = cx1, px0 = px1 - 48, kx = v1 ? px1 - 13 : px0 + 13;
+            ui_rect(px0, my - 13, px1, my + 13, 13, 0, v1 ? GOLD : WHITE, v1 ? 255 : 38);
+            if (!v1 && (on || hover)) ui_rect(px0, my - 13, px1, my + 13, 13, 1.2f, WHITE, 70);
+            ui_rect(kx - 10, my - 10, kx + 10, my + 10, 10, 0, v1 ? RGB(255, 252, 246) : RGB(206, 196, 184), 255);
+        } else {
+            ui_rect(CTRL_X0, my - 17, cx1, my + 17, 10, 0, WHITE, on ? 22 : 12);
+            COLORREF ar = on || hover ? GOLD : SUB;
+            ui_text(F_ICONS, L"\xE76B", CTRL_X0, my - 17, CTRL_X0 + 32, my + 17, ar, 255, DT_CENTER | DT_VCENTER);
+            ui_text(F_ICONS, L"\xE76C", cx1 - 32, my - 17, cx1, my + 17, ar, 255, DT_CENTER | DT_VCENTER);
+            ui_text(F_ROWB, v, CTRL_X0 + 32, my - 17, cx1 - 32, my + 17, on ? WHITE : GOLD, 255, DT_CENTER | DT_VCENTER);
+        }
+    }
+    ui_clip(0, MENU_H);
+    int content = n * ROW_H;
+    if (content > LIST_H) {   // scroll thumb
+        float bh = (float)LIST_H * LIST_H / content, by = LIST_Y + (LIST_H - bh) * g_scroll / (content - LIST_H);
+        ui_rect(MENU_W - 11, by, MENU_W - 7, by + bh, 2, 0, WHITE, 64);
+    }
+
+    // Preview box (the text is drawn into it by the shader)
+    ui_rect(MENU_PAD, PREV_Y, MENU_W - MENU_PAD, PREV_Y + PREV_H, 14, 0, RGB(0, 0, 0), 115);
+    ui_rect(MENU_PAD, PREV_Y, MENU_W - MENU_PAD, PREV_Y + PREV_H, 14, 1, WHITE, 14);
+    ui_text(F_SMALLB, TR(L"PREVIEW", L"PODGLĄD"), MENU_PAD + 14, PREV_Y + 8, 300, PREV_Y + 28, SUB, 255, 0);
+
+    // Footer: what the pointed-at setting does, else the keys
+    const Row *hint = g_hover >= 0 && g_hover < n ? rows[g_hover] : g_menuSel >= 0 && g_menuSel < n ? rows[g_menuSel] : NULL;
+    if (hint) ui_text(F_SMALL, TR(hint->hintEn, hint->hintPl), MENU_PAD, MENU_H - 44, MENU_W - MENU_PAD, MENU_H - 12, TEXT, 220,
+        DT_CENTER | DT_VCENTER);
+    else {
+        wchar_t keyName[32] = L"Insert", help[200];
+        if (S.menuKey != VK_INSERT) {
+            UINT scan = MapVirtualKeyW(S.menuKey, MAPVK_VK_TO_VSC);
+            if (!GetKeyNameTextW((LONG)(scan << 16), keyName, 32)) _snwprintf(keyName, 32, L"%d", S.menuKey);
+        }
+        _snwprintf(help, 200, TR(L"Mouse or ↑↓ ←→   ·   type to search   ·   %ls / Esc close",
+                                 L"Mysz albo ↑↓ ←→   ·   pisz, aby szukać   ·   %ls / Esc zamyka"), keyName);
+        help[199] = 0;
+        ui_text(F_SMALL, help, MENU_PAD, MENU_H - 44, MENU_W - MENU_PAD, MENU_H - 12, SUB, 255, DT_CENTER | DT_VCENTER);
+    }
+    upload(g_menuTex, U.w, U.h, GL_BGRA, g_uiPix);
+    g_menuPW = U.w;
+    g_menuPH = U.h;
+}
+
+// ---- menu input (render thread; events come from input.c)
+static void menu_close(void)
+{
+    g_menuOpen = false;
+    g_searchFocus = false;
+    g_dragRow = -1;
+    g_dragWin = false;
+    settings_save();
+    g_shownIdx = -2;
+}
+
+static void clamp_scroll(int n)
+{
+    int max = n * ROW_H - LIST_H;
+    g_scroll = clampi(g_scroll, 0, max > 0 ? max : 0);
+}
+
+static void ensure_visible(int n)
+{
+    if (g_menuSel >= 0) {
+        int top = g_menuSel * ROW_H;
+        if (top < g_scroll) g_scroll = top;
+        if (top + ROW_H > g_scroll + LIST_H) g_scroll = top + ROW_H - LIST_H;
+    }
+    clamp_scroll(n);
+}
+
+static void menu_change(const Row *r, int dir, int boost, double now)
+{
+    int oldStyle = S.style;
+    row_change(r, dir, boost);
+    if (S.style != oldStyle) g_fadeStart = now;   // replay entry effects of the new style
+}
+
+static void search_changed(void)
+{
+    g_scroll = 0;
+    g_menuSel = g_search[0] ? 0 : -1;
+}
+
+// SDL scancodes: Right 79, Left 80, Down 81, Up 82, Enter 40 / 88, Esc 41, Backspace 42.
+static void menu_key(int sc, int boost, double now)
+{
+    const Row *items[ROW_COUNT];
+    int n = menu_items(items);
+    switch (sc) {
+    case 41:
+        if (g_search[0]) { g_search[0] = 0; search_changed(); }
+        else if (g_searchFocus) g_searchFocus = false;
+        else { menu_close(); return; }
+        break;
+    case 42:
+        if (g_search[0]) { g_search[wcslen(g_search) - 1] = 0; search_changed(); }
+        break;
+    case 82: g_menuSel = g_menuSel < 0 ? n - 1 : g_menuSel - 1; break;
+    case 81: g_menuSel = g_menuSel >= n - 1 ? -1 : g_menuSel + 1; break;
+    case 80: case 79: case 40: case 88: {
+        int dir = sc == 80 ? -1 : 1;
+        if (g_menuSel < 0) { g_menuTab = (g_menuTab + dir + TAB_COUNT) % TAB_COUNT; g_search[0] = 0; g_scroll = 0; }
+        else if (g_menuSel < n) menu_change(items[g_menuSel], dir, boost, now);
+        break; }
+    default: return;
+    }
+    n = menu_items(items);
+    if (g_menuSel >= n) g_menuSel = n - 1;
+    ensure_visible(n);
+    g_menuDirty = true;
+}
+
+static void menu_char(wchar_t ch)
+{
+    size_t len = wcslen(g_search);
+    if (len + 1 >= sizeof g_search / sizeof g_search[0]) return;
+    g_search[len] = ch;
+    g_search[len + 1] = 0;
+    g_searchFocus = true;
+    search_changed();
+    g_menuDirty = true;
+}
+
+static void menu_mouse(const InEvent *e, double now)
+{
+    float x = (e->x - g_mX0) / g_mScale, y = (e->y - g_mY0) / g_mScale;
+    const Row *items[ROW_COUNT];
+    int n = menu_items(items);
+    bool inList = x >= 0 && x < MENU_W && y >= LIST_Y && y < LIST_Y + LIST_H;
+    int at = inList ? (int)((y - LIST_Y + g_scroll) / ROW_H) : -1;
+    if (at >= n) at = -1;
+    switch (e->type) {
+    case IN_WHEEL:
+        if (x >= 0 && x < MENU_W && y >= 0 && y < MENU_H) { g_scroll -= e->key * ROW_H; clamp_scroll(n); g_menuDirty = true; }
+        return;
+    case IN_MOVE:
+        if (g_dragWid) {   // the widget follows the mouse; stored as a share of the free space
+            float fw = g_scrW - g_wW, fh = g_scrH - g_wH;
+            float nx = fmaxf(0, fminf(e->x - g_wDX, fw)), ny = fmaxf(0, fminf(e->y - g_wDY, fh));
+            S.widgetX = fw > 0 ? (int)(nx / fw * 1000 + 0.5f) : 0;
+            S.widgetY = fh > 0 ? (int)(ny / fh * 1000 + 0.5f) : 0;
+            if (S.widgetCorner != 4) { S.widgetCorner = 4; g_menuDirty = true; }
+            return;
+        }
+        if (g_dragWin) { g_menuPX = e->x - g_dragDX; g_menuPY = e->y - g_dragDY; }
+        if (g_dragRow >= 0 && g_dragRow < n) { slider_set(items[g_dragRow], x); g_menuDirty = true; }
+        if (at != g_hover) { g_hover = at; g_menuDirty = true; }
+        return;
+    case IN_UP:
+        g_dragRow = -1;
+        g_dragWin = false;
+        g_dragWid = false;
+        return;
+    case IN_DOWN:
+        if (e->key == 1 && (x < 0 || y < 0 || x >= MENU_W || y >= MENU_H) && g_wW > 0 &&
+            e->x >= g_wX0 && e->x < g_wX0 + g_wW && e->y >= g_wY0 && e->y < g_wY0 + g_wH) {
+            g_dragWid = true;
+            g_wDX = e->x - g_wX0;
+            g_wDY = e->y - g_wY0;
+            return;
+        }
+        if (e->key != 1 || x < 0 || y < 0 || x >= MENU_W || y >= MENU_H) return;
+        g_menuDirty = true;
+        if (y >= 14 && y < 50 && x >= CLOSE_X0) { menu_close(); return; }
+        if (y >= 14 && y < 50 && x >= SEARCH_X0 && x < CLOSE_X0 - 10) { g_searchFocus = true; return; }
+        g_searchFocus = false;
+        if (y >= TAB_Y && y < TAB_Y + TAB_H) {
+            for (int i = 0; i < TAB_COUNT; i++)
+                if (x >= g_tabX0[i] && x < g_tabX1[i]) { g_menuTab = i; g_search[0] = 0; g_menuSel = -1; g_scroll = 0; }
+            return;
+        }
+        if (at >= 0) {
+            const Row *r = items[at];
+            g_menuSel = at;
+            if (r->kind == K_SLIDER) { if (x >= CTRL_X0 - 12) { g_dragRow = at; slider_set(r, x); } }
+            else if (r->kind == K_TOGGLE) menu_change(r, 1, 1, now);
+            else if (x >= CTRL_X0) menu_change(r, x < (CTRL_X0 + MENU_W - MENU_PAD) / 2 ? -1 : 1, 1, now);
+            return;
+        }
+        if (y < TAB_Y) { g_dragWin = true; g_dragDX = e->x - g_mX0; g_dragDY = e->y - g_mY0; }
+        return;
+    }
+}
+
+// ---------------------------------------------------------------- now-playing widget
+// Built with the UI renderer at its on-screen size (ws = pixels per widget unit).
+static HFONT g_widTitleFont, g_widArtistFont;
+static float g_widFontScale, g_widTX = 22;   // g_widTX: where the text starts (widget units)
+static unsigned char g_shA[UI_MAX_W * WID_TEX_H], g_shB[UI_MAX_W * WID_TEX_H];
+
+static void widget_render(const wchar_t *title, const wchar_t *artist, const wchar_t *art, float ws)
+{
+    if (!g_ready || !canvas_init(&g_uiCanvas, UI_MAX_W, UI_MAX_H)) return;
+    if (ws > 4.0f) ws = 4.0f;
+    Canvas *c = &g_uiCanvas;
+    HDC dc = c->dc;
+    int st = S.widgetStyle;
+    if (ws != g_widFontScale) {
+        if (g_widTitleFont) { DeleteObject(g_widTitleFont); DeleteObject(g_widArtistFont); }
+        g_widTitleFont = font((int)(27 * ws + 0.5f), FW_BOLD, L"Segoe UI");
+        g_widArtistFont = font((int)(20 * ws + 0.5f), FW_SEMIBOLD, L"Segoe UI");
+        g_widFontScale = ws;
+    }
+    ui_begin((int)(WID_W * ws + 0.5f), (int)(WID_H * ws + 0.5f), ws);
+    if (st == WSTYLE_GLASS) ui_rect(0, 0, WID_W, WID_H, 30, 0, RGB(8, 8, 12), 110);
+    if (st == WSTYLE_CARD) {
+        ui_rect(0, 0, WID_W, WID_H, 26, 0, RGB(18, 15, 13), 228);
+        ui_rect(0, 0, WID_W, WID_H, 26, 1.2f, RGB(255, 214, 150), 54);
+    }
+    bool line = st == WSTYLE_LINE;
+    float cs = line ? 52 : WID_H - 24, cy = (WID_H - cs) / 2, tx = line ? 14 : 22;
+    RECT all = { 0, 0, U.w, U.h };
+    if (S.widgetCover) {
+        float cx = line ? 8 : 12, rad = line ? 10 : 14;
+        int px0 = (int)(cx * ws), py0 = (int)(cy * ws), pw = (int)(cs * ws + 0.5f);
+        FillRect(dc, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        HBITMAP bmp = art[0] ? (HBITMAP)LoadImageW(NULL, art, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION) : NULL;
+        if (bmp) {
+            BITMAP bi;
+            GetObject(bmp, sizeof bi, &bi);
+            HDC m = CreateCompatibleDC(dc);
+            HGDIOBJ old = SelectObject(m, bmp);
+            SetStretchBltMode(dc, HALFTONE);
+            SetBrushOrgEx(dc, 0, 0, NULL);
+            StretchBlt(dc, px0, py0, pw, pw, m, 0, 0, bi.bmWidth, bi.bmHeight, SRCCOPY);
+            SelectObject(m, old);
+            DeleteDC(m);
+            DeleteObject(bmp);
+        } else {
+            RECT r = { px0, py0, px0 + pw, py0 + pw };
+            HBRUSH br = CreateSolidBrush(RGB(58, 43, 29));
+            FillRect(dc, &r, br);
+            DeleteObject(br);
+            SelectObject(dc, g_widTitleFont);
+            SetTextColor(dc, RGB(242, 192, 102));
+            DrawTextW(dc, L"♪", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        GdiFlush();
+        float h = pw / 2.0f;
+        for (int y = py0; y < py0 + pw && y < U.h; y++)
+            for (int x = px0; x < px0 + pw && x < U.w; x++) {
+                float k = rr_cov(x + 0.5f, y + 0.5f, px0 + h, py0 + h, h, h, rad * ws, 0);
+                const unsigned char *p = c->bits + (y * c->w + x) * 4;
+                if (k > 0) ui_px(y * U.w + x, p[0], p[1], p[2], (int)(k * (st == WSTYLE_MINIMAL ? 240 : 255)));
+            }
+        tx = cx + cs + 14;
+    }
+    g_widTX = tx;
+    // Text: title in the red channel, artist in the green one, one GDI pass for both.
+    FillRect(dc, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    float tr = WID_W - 66;
+    if (line) {
+        SelectObject(dc, g_widTitleFont);
+        float tw = fminf(ui_textw(g_widTitleFont, title), tr - tx);
+        RECT r1 = { (LONG)(tx * ws), 0, (LONG)((tx + tw) * ws + 1), U.h };
+        SetTextColor(dc, RGB(255, 0, 0));
+        DrawTextW(dc, title, -1, &r1, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (artist[0] && tx + tw + 30 < tr) {
+            SelectObject(dc, g_widArtistFont);
+            SetTextColor(dc, RGB(0, 255, 0));
+            RECT r2 = { (LONG)((tx + tw + 6) * ws), 0, (LONG)((tx + tw + 24) * ws), U.h };
+            DrawTextW(dc, L"·", -1, &r2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            RECT r3 = { (LONG)((tx + tw + 26) * ws), (LONG)(2 * ws), (LONG)(tr * ws), U.h };
+            DrawTextW(dc, artist, -1, &r3, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+    } else {
+        SelectObject(dc, g_widTitleFont);
+        SetTextColor(dc, RGB(255, 0, 0));
+        RECT r1 = { (LONG)(tx * ws), (LONG)(14 * ws), (LONG)(tr * ws), (LONG)(52 * ws) };
+        DrawTextW(dc, title, -1, &r1, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SelectObject(dc, g_widArtistFont);
+        SetTextColor(dc, RGB(0, 255, 0));
+        RECT r2 = { (LONG)(tx * ws), (LONG)(52 * ws), (LONG)((WID_W - 20) * ws), (LONG)(88 * ws) };
+        DrawTextW(dc, artist, -1, &r2, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    GdiFlush();
+    int W = U.w, H = U.h < WID_TEX_H ? U.h : WID_TEX_H;
+    if (st == WSTYLE_MINIMAL || st == WSTYLE_LINE) {
+        // Soft shadow so the text reads without a background: separable box blur of the coverage.
+        int rad = (int)(2 * ws + 0.5f), ox = (int)(1 * ws + 0.5f), oy = (int)(2 * ws + 0.5f), win = 2 * rad + 1;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const unsigned char *p = c->bits + (y * c->w + x) * 4;
+                g_shA[y * W + x] = p[2] > p[1] ? p[2] : p[1];
+            }
+        for (int y = 0; y < H; y++) {
+            int sum = 0;
+            for (int x = -rad; x <= rad; x++) sum += x >= 0 && x < W ? g_shA[y * W + x] : 0;
+            for (int x = 0; x < W; x++) {
+                g_shB[y * W + x] = (unsigned char)(sum / win);
+                int add = x + rad + 1, sub = x - rad;
+                sum += (add < W ? g_shA[y * W + add] : 0) - (sub >= 0 ? g_shA[y * W + sub] : 0);
+            }
+        }
+        for (int x = 0; x < W; x++) {
+            int sum = 0;
+            for (int y = -rad; y <= rad; y++) sum += y >= 0 && y < H ? g_shB[y * W + x] : 0;
+            for (int y = 0; y < H; y++) {
+                g_shA[y * W + x] = (unsigned char)(sum / win);
+                int add = y + rad + 1, sub = y - rad;
+                sum += (add < H ? g_shB[add * W + x] : 0) - (sub >= 0 ? g_shB[sub * W + x] : 0);
+            }
+        }
+        for (int y = oy; y < H; y++)
+            for (int x = ox; x < W; x++) ui_px(y * W + x, 0, 0, 0, g_shA[(y - oy) * W + x - ox] * 170 / 255);
+    }
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const unsigned char *p = c->bits + (y * c->w + x) * 4;
+            if (p[1]) ui_px(y * W + x, 208, 216, 226, p[1] * 235 / 255);   // artist: soft light grey
+            if (p[2]) ui_px(y * W + x, 255, 255, 255, p[2]);               // title: white
+        }
+    upload(g_widTex, U.w, U.h, GL_BGRA, g_uiPix);
+    g_widPW = U.w;
+    g_widPH = U.h;
+}
+
+// The most vivid colour of the cover (hue buckets weighted by saturation x brightness) becomes the
+// accent, a lighter version the main text colour. Grey covers keep white / light blue.
+static void album_update(const wchar_t *art)
+{
+    float def[6] = { 1, 1, 1, 0.70f, 0.82f, 1 };
+    memcpy(g_album, def, sizeof def);
+    HBITMAP bmp = art[0] ? (HBITMAP)LoadImageW(NULL, art, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION) : NULL;
+    if (!bmp) return;
+    DIBSECTION ds;
+    if (GetObject(bmp, sizeof ds, &ds) == sizeof ds && ds.dsBm.bmBits && ds.dsBm.bmBitsPixel >= 24) {
+        int bpp = ds.dsBm.bmBitsPixel / 8, n = ds.dsBm.bmWidth * ds.dsBm.bmHeight;
+        float wsum[12] = { 0 }, cs[12][3] = { { 0 } };
+        for (int y = 0; y < ds.dsBm.bmHeight; y++) {
+            const unsigned char *row = (const unsigned char *)ds.dsBm.bmBits + y * ds.dsBm.bmWidthBytes;
+            for (int x = 0; x < ds.dsBm.bmWidth; x++) {
+                float b = row[x * bpp] / 255.0f, g = row[x * bpp + 1] / 255.0f, r = row[x * bpp + 2] / 255.0f;
+                float mx = fmaxf(r, fmaxf(g, b)), mn = fminf(r, fminf(g, b)), sat = mx > 0 ? (mx - mn) / mx : 0;
+                if (sat < 0.25f || mx < 0.2f) continue;
+                float hue = mx == r ? fmodf((g - b) / (mx - mn) + 6, 6) : mx == g ? (b - r) / (mx - mn) + 2 : (r - g) / (mx - mn) + 4;
+                int k = (int)(hue * 2) % 12;
+                float wgt = sat * mx * sat;
+                wsum[k] += wgt; cs[k][0] += r * wgt; cs[k][1] += g * wgt; cs[k][2] += b * wgt;
+            }
+        }
+        int best = 0;
+        for (int k = 1; k < 12; k++) if (wsum[k] > wsum[best]) best = k;
+        if (wsum[best] > n * 0.004f) {
+            float r = cs[best][0] / wsum[best], g = cs[best][1] / wsum[best], b = cs[best][2] / wsum[best];
+            float mx = fmaxf(r, fmaxf(g, b)), k = mx > 0 ? 1.0f / mx : 1;   // full brightness
+            r *= k; g *= k; b *= k;
+            g_album[3] = r; g_album[4] = g; g_album[5] = b;
+            g_album[0] = 0.55f + 0.45f * r; g_album[1] = 0.55f + 0.45f * g; g_album[2] = 0.55f + 0.45f * b;
+        }
+    }
+    DeleteObject(bmp);
+}
+
+static const float *pal_now(void) { return S.palette == PAL_ALBUM ? g_album : PALETTES[S.palette]; }
+
+// ---------------------------------------------------------------- drawing
+typedef struct {
+    GLint prog, vao, active, tex, samp, src, dst, srcA, dstA, eq, eqA;
+    GLboolean blend, cull, depthMask, mask[8][4];
+} GlState;
+
+static void state_save(GlState *s)
+{
+    glGetIntegerv_(GL_CURRENT_PROGRAM, &s->prog);
+    glGetIntegerv_(GL_VERTEX_ARRAY_BINDING, &s->vao);
+    glGetIntegerv_(GL_ACTIVE_TEXTURE, &s->active);
+    glActiveTexture_(GL_TEXTURE0 + 15);
+    glGetIntegerv_(GL_TEXTURE_BINDING_2D, &s->tex);
+    glGetIntegerv_(GL_SAMPLER_BINDING, &s->samp);
+    s->blend = glIsEnabledi_(GL_BLEND, 0);
+    glGetIntegeri_v_(GL_BLEND_SRC_RGB, 0, &s->src);
+    glGetIntegeri_v_(GL_BLEND_DST_RGB, 0, &s->dst);
+    glGetIntegeri_v_(GL_BLEND_SRC_ALPHA, 0, &s->srcA);
+    glGetIntegeri_v_(GL_BLEND_DST_ALPHA, 0, &s->dstA);
+    glGetIntegeri_v_(GL_BLEND_EQUATION_RGB, 0, &s->eq);
+    glGetIntegeri_v_(GL_BLEND_EQUATION_ALPHA, 0, &s->eqA);
+    for (GLuint i = 0; i < 8; i++) glGetBooleani_v_(GL_COLOR_WRITEMASK, i, s->mask[i]);
+    s->cull = glIsEnabled_(GL_CULL_FACE);
+    glGetBooleanv_(GL_DEPTH_WRITEMASK, &s->depthMask);
+}
+
+static void state_restore(const GlState *s)
+{
+    glDepthMask_(s->depthMask);
+    if (s->cull) glEnable_(GL_CULL_FACE);
+    for (GLuint i = 0; i < 8; i++) glColorMaski_(i, s->mask[i][0], s->mask[i][1], s->mask[i][2], s->mask[i][3]);
+    glBlendEquationSeparatei_(0, (GLenum)s->eq, (GLenum)s->eqA);
+    glBlendFuncSeparatei_(0, (GLenum)s->src, (GLenum)s->dst, (GLenum)s->srcA, (GLenum)s->dstA);
+    if (s->blend) glEnablei_(GL_BLEND, 0); else glDisablei_(GL_BLEND, 0);
+    glBindSampler_(15, (GLuint)s->samp);
+    glBindTexture_(GL_TEXTURE_2D, (GLuint)s->tex);   // unit 15 is still active
+    glActiveTexture_((GLenum)s->active);
+    glBindVertexArray_((GLuint)s->vao);
+    glUseProgram_((GLuint)s->prog);
+}
+
+static const float EXPAND_X = 1.12f, EXPAND_Y = 1.9f;   // room for wave / arc / rise
+
+// Uniforms of the lyric line (also restores them after the background / next line).
+static void text_uniforms(void)
+{
+    const float *pal = pal_now();
+    glUniform1i_(u_menu, 0);
+    glUniform2f_(u_expand, EXPAND_X, EXPAND_Y);
+    glUniform2f_(u_sub, 0.0f, 1.0f);
+    glUniform2f_(u_uvoff, 0.0f, 0.0f);
+    glUniform2f_(u_uvmax, (float)g_textW / TEX_W, (float)g_textH / TEX_ROWS);
+    glUniform2f_(u_texel, 1.0f / (float)(g_textW ? g_textW : 1), 1.0f / (float)(g_textH ? g_textH : 1));
+    glUniform1i_(u_style, S.style);
+    glUniform1f_(u_glow, S.style == 1 ? 1.0f : 0.0f);
+    glUniform3f_(u_colA, pal[0], pal[1], pal[2]);
+    glUniform1f_(u_alpha, g_alpha);
+    glUniform1f_(u_aspect, g_textH ? (float)g_textW / g_textH : 1.0f);
+}
+
+// Our program must be bound (glUseProgram_) before this; sets the shared uniforms.
+// sky: 0 = rect (panels), 1 = direction in the sky, 2 = screen basis, 3 = point in the world.
+// overlay: RGBA panel texture (menu / widget) drawn into uRect, or 0 for the lyric text.
+static void draw_setup(int sky, GLuint overlay, float outline, float brightness)
+{
+    glBindSampler_(15, 0);
+    glBindTexture_(GL_TEXTURE_2D, overlay ? overlay : g_tex);
+    glBindVertexArray_(g_vao);
+    glEnablei_(GL_BLEND, 0);
+    // Premultiplied colour; destination alpha left as it was.
+    glBlendFuncSeparatei_(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+    glBlendEquationSeparatei_(0, GL_FUNC_ADD, GL_FUNC_ADD);
+    glColorMaski_(0, 1, 1, 1, 1);
+    for (GLuint i = 1; i < 8; i++) glColorMaski_(i, 0, 0, 0, 0);  // other G-buffer targets untouched
+    glDepthMask_(0);
+    glDisable_(GL_CULL_FACE);
+    const float *pal = pal_now();
+    glUniform1i_(u_sky, sky);
+    glUniform3f_(u_colB, pal[3], pal[4], pal[5]);
+    glUniform1f_(u_bright, brightness);
+    glUniform1f_(u_outline, outline);
+    glUniform1f_(u_time, (float)fmod((g_lastMs - g_startMs) / 1000.0, 3600.0));
+    glUniform1f_(u_progress, g_progress);
+    glUniform1f_(u_since, g_since);
+    if (overlay) {
+        glUniform1i_(u_menu, 1);
+        glUniform2f_(u_expand, 1.0f, 1.0f);
+        glUniform2f_(u_sub, 0.0f, 1.0f);
+        glUniform2f_(u_uvoff, 0.0f, 0.0f);
+        glUniform2f_(u_uvmax, 1.0f, 1.0f);
+        glUniform4f_(u_bars, 0, 0, 0, 0);
+        glUniform4f_(u_prect, 0, 0, 0, 0);
+        glUniform1f_(u_alpha, 1.0f);
+    } else text_uniforms();
+}
+
+static void quad(void) { glDrawArrays_(GL_TRIANGLE_STRIP, 0, 4); }
+
+static void put3(GLint loc, const float *v, float k) { glUniform3f_(loc, v[0] * k, v[1] * k, v[2] * k); }
+
+// Where the text goes: centre, unit right / up vectors (sky: directions; screen: NDC per
+// pixel, so rotation keeps its shape), half width / height of the whole line in those units.
+typedef struct { float c[3], r[3], u[3], hw, hh; } Basis;
+
+static float hash01(unsigned n)
+{
+    n = (n << 13) ^ n;
+    n = n * (n * n * 15731u + 789221u) + 1376312589u;
+    return (float)(n & 0x7fffffffu) / 2147483647.0f;
+}
+
+static float clamp01(float k) { return k < 0 ? 0 : k > 1 ? 1 : k; }
+static float ease_out(float k) { k = 1 - clamp01(k); return 1 - k * k * k; }
+
+// One word as its own quad: (dx, dy) from the line centre in basis units, scale, angle (rad).
+// state: 0 = not sung yet, 1 = being sung, 2 = sung.
+static void put_word(const Basis *b, const Word *w, float dx, float dy, float scale, float angle, float alpha, int state)
+{
+    const float *pal = pal_now();
+    float k = 2.0f * b->hh / g_textH, ca = cosf(angle), sa = sinf(angle), c[3], r[3], u[3];
+    for (int a = 0; a < 3; a++) {
+        r[a] = b->r[a] * ca + b->u[a] * sa;
+        u[a] = b->u[a] * ca - b->r[a] * sa;
+        c[a] = b->c[a] + b->r[a] * dx + b->u[a] * dy;
+    }
+    put3(u_c, c, 1);
+    put3(u_r, r, ((w->x1 - w->x0) / 2 + 12) * k * scale);   // 12 px room for outline / glow
+    put3(u_u, u, b->hh * scale);
+    glUniform2f_(u_sub, (w->x0 - 12) / g_textW, (w->x1 + 12) / g_textW);
+    float dim = state == 0 ? 0.55f : 1.0f;
+    if (state == 1) glUniform3f_(u_colA, 0.5f + pal[0] * 0.5f, 0.5f + pal[1] * 0.5f, 0.5f + pal[2] * 0.5f);
+    else glUniform3f_(u_colA, pal[0] * dim, pal[1] * dim, pal[2] * dim);
+    glUniform1i_(u_style, 0);
+    glUniform1f_(u_glow, state == 1 ? 0.6f : 0.0f);   // the word being sung: soft accent glow
+    glUniform1f_(u_alpha, g_alpha * alpha);
+    quad();
+}
+
+// Floating words: scattered spots, in line heights (H), that do not cover each other or the next
+// line. Worked out once per line (seeded tries, first free one wins), not per frame.
+static float g_fx[MAX_WORDS], g_fy[MAX_WORDS], g_fa[MAX_WORDS];
+static unsigned g_fKey = ~0u;
+
+static void float_layout(unsigned seed, float ny, float nw, float nh)
+{
+    // the text width is in the key: a font change remakes the word spans for the same line
+    unsigned key = seed ^ (unsigned)g_nw * 2654435761u ^ (unsigned)g_textW * 40503u ^ (nw > 0 ? 0x5bd1e995u : 0);
+    if (key == g_fKey) return;
+    g_fKey = key;
+    float hxs[MAX_WORDS], hys[MAX_WORDS], u = 2.0f / g_textH;   // text px -> H
+    for (int i = 0; i < g_nw; i++) {
+        float lx = ((g_w[i].x0 + g_w[i].x1) / 2 - g_textW / 2.0f) * u, half = (g_w[i].x1 - g_w[i].x0) / 2 * u;
+        float best = 1e9f;
+        for (int tr = 0; tr < 32; tr++) {
+            unsigned s = seed + i * 3u + tr * 977u;
+            float spread = 1.0f + (tr / 8) * 0.35f;   // widen the area when the near spots are taken
+            float dx = lx * 0.85f + (hash01(s) * 2 - 1) * 2.0f * spread;
+            float dy = (hash01(s + 1) * 2 - 1) * 2.6f * spread;
+            float a = (hash01(s + 2) * 2 - 1) * 0.22f, ca = fabsf(cosf(a)), sa = fabsf(sinf(a));
+            // footprint: rotated box, 1.15 = size of the word being sung, + margin and drift
+            float hx = (half * ca + sa) * 1.15f + 0.15f, hy = (ca + half * sa) * 1.15f + 0.2f;
+            float hit = 0;
+            for (int j = 0; j < i; j++) {
+                float ox = hx + hxs[j] - fabsf(dx - g_fx[j]), oy = hy + hys[j] - fabsf(dy - g_fy[j]);
+                if (ox > 0 && oy > 0) hit += ox * oy;
+            }
+            if (nw > 0) {
+                float ox = hx + nw - fabsf(dx), oy = hy + nh - fabsf(dy - ny);
+                if (ox > 0 && oy > 0) hit += ox * oy;
+            }
+            if (hit < best) { best = hit; g_fx[i] = dx; g_fy[i] = dy; g_fa[i] = a; hxs[i] = hx; hys[i] = hy; }
+            if (hit <= 0) break;
+        }
+    }
+}
+
+// ny / nw / nh: next line centre and half sizes in line heights, nw = 0 when it is not shown.
+static void draw_words(const Basis *b, float ny, float nw, float nh)
+{
+    float k = 2.0f * b->hh / g_textH, H = b->hh, lineW = g_textW * k, since = g_since;
+    float t = (float)fmod((g_lastMs - g_startMs) / 1000.0, 3600.0);
+    unsigned seed = g_shownSerial * 7919u + (unsigned)(g_shownIdx + 3) * 104729u;
+    int cur = -1, st = S.style - WORD_FIRST;
+    if (st == 0) float_layout(seed, ny, nw, nh);
+    for (int i = 0; i < g_nw; i++) if (since >= g_w[i].at) cur = i;
+    glUniform2f_(u_expand, 1.25f, 1.35f);
+    float theta = t * 0.15f, prevHalf = 0;   // spiral
+    for (int i = 0; i < g_nw; i++) {
+        const Word *w = &g_w[i];
+        float lx = ((w->x0 + w->x1) / 2 - g_textW / 2.0f) * k, half = (w->x1 - w->x0) / 2 * k;
+        float age = since - w->at, pop = ease_out(age / 300.0f);
+        int state = i == cur ? 1 : age < 0 ? 0 : 2;
+        float rx = hash01(seed + i * 3u) * 2 - 1, ry = hash01(seed + i * 3u + 1) * 2 - 1,
+            rz = hash01(seed + i * 3u + 2) * 2 - 1;
+        float dx = lx, dy = 0, scale = 1, ang = 0, alpha = age < 0 ? 0 : 1;
+        switch (st) {
+        case 0:   // floating words: scattered around their place, appear when sung, drift
+            dx = g_fx[i] * H;
+            dy = (g_fy[i] + sinf(t * 1.3f + i * 1.7f) * 0.15f) * H;
+            ang = g_fa[i];
+            scale = (0.5f + 0.5f * pop) * (state == 1 ? 1.15f : 1.0f);
+            break;
+        case 1:   // word by word: in the line, each pops in on its time
+            alpha *= pop;
+            scale = 1.4f - 0.4f * pop;
+            break;
+        case 2:   // falling: drop into the line from above
+            dy = (1 - ease_out(age / 450.0f)) * 3.0f * H;
+            alpha *= clamp01(age / 150.0f);
+            break;
+        case 3: { // assemble: the whole line scattered, each word flies into place when sung
+            float m = age < 0 ? 0 : ease_out(age / 400.0f);
+            alpha = 1;
+            dx = (lx + rx * 3.0f * H) * (1 - m) + lx * m;
+            dy = ry * 3.0f * H * (1 - m);
+            ang = rz * 0.6f * (1 - m);
+            break; }
+        case 4:   // bouncing: the word being sung jumps
+            alpha = 1;
+            if (state == 1) { dy = fabsf(sinf(age * 0.008f)) * 0.6f * H; scale = 1.1f; }
+            break;
+        case 5: { // spiral: words laid along a slowly turning spiral from the centre
+            float rad = H * (2.0f + i * 0.9f);
+            theta += (prevHalf + half + 0.6f * H) / rad;
+            prevHalf = half;
+            dx = cosf(theta) * rad * 1.6f;
+            dy = sinf(theta) * rad;
+            alpha *= pop;
+            scale = 0.6f + 0.4f * pop;
+            break; }
+        case 6: { // stairs: every word one step lower
+            float step = fminf(1.1f * H, 8.0f * H / (float)(g_nw > 1 ? g_nw : 1));
+            dy = ((g_nw - 1) / 2.0f - i) * step;
+            alpha *= pop;
+            scale = 1.3f - 0.3f * pop;
+            break; }
+        default:  // one word: only the word being sung, big, the previous one fades out
+            dx = 0;
+            scale = 2.0f * (0.8f + 0.2f * pop);
+            if (state != 1) {
+                float gone = cur > 0 && i == cur - 1 ? 1 - clamp01((since - g_w[cur].at) / 220.0f) : 0;
+                alpha = gone;
+                scale = 2.0f + 0.4f * (1 - gone);
+            }
+            if (lineW > 0 && half * scale > lineW * 0.5f + 4 * H) scale = (lineW * 0.5f + 4 * H) / half;
+            break;
+        }
+        if (alpha > 0.01f) put_word(b, w, dx, dy, scale, ang, alpha, state);
+    }
+}
+
+#define NEXT_SCALE 0.6f   // next line height relative to the line
+
+// Background box, the line (line styles) or every word (word styles), then the next line,
+// smaller and dimmer below it. State already set by draw_setup.
+static void draw_text(const Basis *b)
+{
+    bool toast = g_shownIdx == -2, next = S.nextLine && g_nextW > 0 && !toast;
+    float nh = b->hh * NEXT_SCALE, nw = next ? nh * g_nextW / g_nextH : 0, nwMax = fmaxf(b->hw, b->hh * 8);
+    if (nw > nwMax) { nh *= nwMax / nw; nw = nwMax; }
+    float ny = -(b->hh + nh) * 0.92f;   // centre of the next line
+    if (S.background && !toast) {
+        float top = b->hh * 0.82f, bottom = next ? ny - nh * 0.8f : -b->hh * 0.82f;
+        float half = fmaxf(b->hw, nw) + b->hh * 0.4f, cy = (top + bottom) / 2, hy = (top - bottom) / 2, c[3];
+        for (int a = 0; a < 3; a++) c[a] = b->c[a] + b->u[a] * cy;
+        put3(u_c, c, 1);
+        put3(u_r, b->r, half);
+        put3(u_u, b->u, hy);
+        glUniform1i_(u_menu, 2);
+        glUniform2f_(u_expand, 1.0f, 1.0f);
+        glUniform1f_(u_aspect, half / hy);
+        glUniform1f_(u_alpha, g_alpha * S.bgOpacity / 100.0f);
+        quad();
+        text_uniforms();
+    }
+    if (S.style >= WORD_FIRST && g_nw > 0 && !toast)
+        draw_words(b, ny / b->hh, next ? nw / b->hh : 0, nh / b->hh);
+    else {
+        put3(u_c, b->c, 1);
+        put3(u_r, b->r, b->hw);
+        put3(u_u, b->u, b->hh);
+        quad();
+    }
+    if (next) {
+        const float *pal = pal_now();
+        float c[3];
+        for (int a = 0; a < 3; a++) c[a] = b->c[a] + b->u[a] * ny;
+        put3(u_c, c, 1);
+        put3(u_r, b->r, nw);
+        put3(u_u, b->u, nh);
+        glUniform2f_(u_uvoff, 0.0f, (float)TEX_H / TEX_ROWS);
+        glUniform2f_(u_uvmax, (float)g_nextW / TEX_W, (float)g_nextH / TEX_ROWS);
+        glUniform2f_(u_texel, 1.0f / g_nextW, 1.0f / g_nextH);
+        glUniform2f_(u_sub, 0.0f, 1.0f);
+        glUniform2f_(u_expand, 1.05f, 1.15f);
+        glUniform1i_(u_style, 0);
+        glUniform1f_(u_glow, 0.0f);
+        glUniform3f_(u_colA, pal[0] * 0.85f, pal[1] * 0.85f, pal[2] * 0.85f);
+        glUniform1f_(u_alpha, g_alpha * 0.55f);
+        quad();
+    }
+}
+
+static void project(const float *v, float *out)  // MVP * (v, 0)
+{
+    for (int r = 0; r < 4; r++) out[r] = g_mvp[r] * v[0] + g_mvp[4 + r] * v[1] + g_mvp[8 + r] * v[2];
+}
+
+// Right / up on screen: flip r or u when the projection shows them mirrored (handedness unknown).
+static bool orient(const float *c, float *r, float *u)
+{
+    float pc[4], pr[4], pu[4], cr[3] = { c[0] + r[0], c[1] + r[1], c[2] + r[2] },
+        cu[3] = { c[0] + u[0], c[1] + u[1], c[2] + u[2] };
+    project(c, pc); project(cr, pr); project(cu, pu);
+    if (pc[3] <= 0) return false;                            // behind the camera
+    if (pr[3] > 0 && pr[0] / pr[3] < pc[0] / pc[3]) { r[0] = -r[0]; r[1] = -r[1]; r[2] = -r[2]; }
+    if (pu[3] > 0 && pu[1] / pu[3] < pc[1] / pc[3]) { u[0] = -u[0]; u[1] = -u[1]; u[2] = -u[2]; }
+    return true;
+}
+
+// "In front of you": a sign standing worldDistance blocks ahead (slowly following the heading),
+// drawn as a real point (w = 1) so nearer terrain and mobs cover it. The sky MVP may carry the
+// dome's own scale and offset: the camera is the point MVP maps to x = y = w = 0, and the scale
+// is the length of the w row (perspective: w = -view z).
+static void world_draw(void)
+{
+    const float *m = g_mvp;
+    float s = sqrtf(m[3] * m[3] + m[7] * m[7] + m[11] * m[11]);
+    // Solve rows 0, 1, 3 of MVP * (cam, 1) = 0 (Cramer).
+    float a[3][3] = { { m[0], m[4], m[8] }, { m[1], m[5], m[9] }, { m[3], m[7], m[11] } },
+        bb[3] = { -m[12], -m[13], -m[15] };
+    float det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+        a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if (s < 1e-6f || fabsf(det) < 1e-12f) return;
+    float cam[3];
+    for (int k = 0; k < 3; k++) {
+        float t[3][3];
+        memcpy(t, a, sizeof t);
+        for (int i = 0; i < 3; i++) t[i][k] = bb[i];
+        cam[k] = (t[0][0] * (t[1][1] * t[2][2] - t[1][2] * t[2][1]) - t[0][1] * (t[1][0] * t[2][2] - t[1][2] * t[2][0]) +
+            t[0][2] * (t[1][0] * t[2][1] - t[1][1] * t[2][0])) / det;
+    }
+    static bool logged;
+    if (!logged) { logged = true; sl_log("world mode: sky scale %.4f, camera in sky space %.3f %.3f %.3f", s, cam[0], cam[1], cam[2]); }
+
+    float d = (float)S.worldDistance, h = S.worldHeight / 10.0f;
+    // Which way is screen-right in sky space: orient() flips r to point right on screen.
+    float pa[3] = { g_ancX * d, h, g_ancZ * d }, ra[3] = { -g_ancZ, 0, g_ancX }, ua[3] = { 0, 1, 0 };
+    if (!orient(pa, ra, ua)) {   // anchor behind the camera: use the view itself
+        pa[0] = g_camX * d; pa[2] = g_camZ * d;
+        ra[0] = -g_camZ; ra[1] = 0; ra[2] = g_camX; ua[0] = 0; ua[1] = 1; ua[2] = 0;
+        if (!orient(pa, ra, ua)) return;
+    }
+    float sR = (ra[2] * g_ancX - ra[0] * g_ancZ) > 0 ? 1.0f : -1.0f;   // +yaw = right on screen?
+    // A new line slides out from the middle to its side.
+    float t = fminf(1.0f, (float)(g_lastMs - g_fadeStart) / 450.0f), ease = t * t * (3 - 2 * t);
+    float off = (g_lineSide * S.worldSpread * 0.017453f + g_lineJit) * ease;
+    float yaw = atan2f(g_ancZ, g_ancX) + sR * off;
+    if (S.worldKeep) {   // never further than 40 degrees from where you look
+        float cy = atan2f(g_camZ, g_camX), dy = yaw - cy;
+        while (dy > 3.14159f) dy -= 6.28318f;
+        while (dy < -3.14159f) dy += 6.28318f;
+        if (dy > 0.70f) dy = 0.70f;
+        if (dy < -0.70f) dy = -0.70f;
+        yaw = cy + dy;
+    }
+    float dx = cosf(yaw), dz = sinf(yaw);
+    if (S.worldFloat) h += 0.08f * sinf((float)(g_lastMs * 0.0013));
+    float p[3] = { dx * d, h, dz * d };                      // camera-relative, blocks
+    float r[3] = { -dz, 0, dx }, u[3] = { 0, 1, 0 };          // faces the player
+    if (!orient(p, r, u)) return;
+    float hh = 0.35f * S.worldSize / 100.0f, hw = hh * (float)g_textW / (float)g_textH;
+    if (hw > d * 1.2f) { hh *= d * 1.2f / hw; hw = d * 1.2f; }
+
+    GlState st;
+    state_save(&st);
+    GLboolean depth = glIsEnabled_(GL_DEPTH_TEST);
+    if (S.worldWalls) glDisable_(GL_DEPTH_TEST);
+    glUseProgram_(g_prog);
+    glUniformMatrix4fv_(u_mvp, 1, 0, g_mvp);
+    draw_setup(3, 0, 0.35f, S.skyBrightness / 100.0f);
+    float is = 1.0f / s;
+    Basis b = { { cam[0] + p[0] * is, cam[1] + p[1] * is, cam[2] + p[2] * is },
+                { r[0] * is, r[1] * is, r[2] * is }, { u[0] * is, u[1] * is, u[2] * is }, hw, hh };
+    draw_text(&b);
+    if (depth) glEnable_(GL_DEPTH_TEST);
+    state_restore(&st);
+}
+
+static void sky_after_draw(void)
+{
+    g_skyFrame = g_frame;
+    g_skyDrawsThisFrame++;
+    static bool logged;
+    if (!logged && g_ready) {
+        logged = true;
+        GLint fn = 0, fb = 0;
+        glGetIntegerv_(GL_DEPTH_FUNC, &fn);
+        glGetIntegerv_(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+        sl_log("first sky draw: depth test %d, func 0x%x, framebuffer %d, mvp %s",
+            glIsEnabled_(GL_DEPTH_TEST), fn, fb, g_haveMvp ? "captured" : "missing");
+    }
+    if (!g_ready || !g_haveMvp || (S.mode != MODE_SKY && S.mode != MODE_WORLD) || g_alpha <= 0 || !g_textW ||
+        g_toastUntil > g_lastMs) return;
+    if (S.mode == MODE_WORLD) { world_draw(); return; }
+
+    float elev = (float)S.skyElevation * 3.14159265f / 180.0f;
+    float c[3] = { g_fwdX * cosf(elev), sinf(elev), g_fwdZ * cosf(elev) };
+    float r[3] = { -c[2], 0, c[0] };                       // c x up
+    float rl = sqrtf(r[0] * r[0] + r[2] * r[2]);
+    if (rl < 1e-4f) return;
+    r[0] /= rl; r[2] /= rl;
+    float u[3] = { r[1] * c[2] - r[2] * c[1], r[2] * c[0] - r[0] * c[2], r[0] * c[1] - r[1] * c[0] };
+    if (!orient(c, r, u)) return;
+
+    float hh = 0.055f * S.skySize / 100.0f, hw = hh * (float)g_textW / (float)g_textH;
+    if (hw > 0.9f) { hh *= 0.9f / hw; hw = 0.9f; }
+    GLint depthFunc = 0;
+    glGetIntegerv_(GL_DEPTH_FUNC, &depthFunc);
+    bool reversed = depthFunc == GL_GREATER || depthFunc == GL_GEQUAL;
+
+    GlState st;
+    state_save(&st);
+    glUseProgram_(g_prog);
+    glUniformMatrix4fv_(u_mvp, 1, 0, g_mvp);
+    glUniform1f_(u_z, reversed ? 0.00001f : 0.99999f);      // just in front of the far plane
+    draw_setup(1, 0, 0.35f, S.skyBrightness / 100.0f);
+    Basis b = { { c[0], c[1], c[2] }, { r[0], r[1], r[2] }, { u[0], u[1], u[2] }, hw, hh };
+    draw_text(&b);
+    state_restore(&st);
+}
+
+// A panel texture (menu / widget) in rect (NDC x0, y0, x1, y1); bars = equaliser rect in panel
+// space (0 = none), level = how much the bars move.
+typedef struct { GLuint tex; float rect[4]; float alpha; float bars[4]; float level; float uv[2]; float prog[4]; float progVal; } Overlay;   // uv = used part of tex
+
+// At framebuffer 0: the text on a screen basis (b), or a panel (ov).
+// clip = optional scissor box in pixels (x, y from the bottom, w, h), for the menu preview.
+static void draw_screen(int sw, int sh, const Basis *b, const Overlay *ov, const int *clip)
+{
+    GlState st;
+    state_save(&st);
+    GLint fb = 0, vp[4], box[4];
+    glGetIntegerv_(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+    glGetIntegerv_(GL_SCISSOR_BOX, box);
+    glGetIntegerv_(GL_VIEWPORT, vp);
+    GLboolean depth = glIsEnabled_(GL_DEPTH_TEST), stencil = glIsEnabled_(GL_STENCIL_TEST),
+        scissor = glIsEnabled_(GL_SCISSOR_TEST);
+    glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, 0);
+    glViewport_(0, 0, sw, sh);
+    glDisable_(GL_DEPTH_TEST);
+    glDisable_(GL_STENCIL_TEST);
+    if (clip) { glEnable_(GL_SCISSOR_TEST); glScissor_(clip[0], clip[1], clip[2], clip[3]); }
+    else glDisable_(GL_SCISSOR_TEST);
+    glUseProgram_(g_prog);
+    draw_setup(ov ? 0 : 2, ov ? ov->tex : 0, 0.85f, 1.0f);
+    if (ov) {
+        glUniform4f_(u_rect, ov->rect[0], ov->rect[1], ov->rect[2], ov->rect[3]);
+        glUniform1f_(u_alpha, ov->alpha);
+        glUniform4f_(u_bars, ov->bars[0], ov->bars[1], ov->bars[2], ov->bars[3]);
+        glUniform1f_(u_progress, ov->level);
+        glUniform2f_(u_uvmax, ov->uv[0], ov->uv[1]);
+        glUniform4f_(u_prect, ov->prog[0], ov->prog[1], ov->prog[2], ov->prog[3]);
+        glUniform1f_(u_pval, ov->progVal);
+        quad();
+    } else draw_text(b);
+    glScissor_(box[0], box[1], box[2], box[3]);
+    if (scissor) glEnable_(GL_SCISSOR_TEST); else glDisable_(GL_SCISSOR_TEST);
+    if (stencil) glEnable_(GL_STENCIL_TEST);
+    if (depth) glEnable_(GL_DEPTH_TEST);
+    glViewport_(vp[0], vp[1], vp[2], vp[3]);
+    glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, (GLuint)fb);
+    state_restore(&st);
+}
+
+// ---------------------------------------------------------------- per frame, at SwapWindow
+static bool g_down[256];
+static double g_repeatAt[256];
+
+static bool game_in_front(void)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+
+// Edge-triggered key; with repeat, held keys fire again after 400 ms, then every 70 ms.
+static bool key_hit(int vk, bool front, bool repeat, double now, int *held)
+{
+    if (vk <= 0 || vk > 255) return false;
+    bool down = front && (GetAsyncKeyState(vk) & 0x8000);
+    bool hit = false;
+    if (down && !g_down[vk]) { hit = true; g_repeatAt[vk] = now + 400; if (held) *held = 1; }
+    else if (down && repeat && now >= g_repeatAt[vk]) { hit = true; g_repeatAt[vk] = now + 70; if (held) *held = 4; }
+    g_down[vk] = down;
+    return hit;
+}
+
+static void toast(const wchar_t *text, double now)
+{
+    upload_text(text);
+    g_toastUntil = now + 1500;
+    g_fadeStart = now - 1000;
+    g_shownIdx = -2;   // re-upload the lyric line when the toast ends
+}
+
+static void keys(double now)
+{
+    bool front = game_in_front();
+    if (key_hit(S.menuKey, front, false, now, NULL)) {
+        if (g_menuOpen) menu_close();
+        else { g_menuOpen = true; g_menuDirty = true; g_shownIdx = -2; }
+    }
+    in_capture(g_menuOpen);
+    InEvent ev[64];
+    int n = in_drain(ev, 64);   // events left over after closing are dropped
+    for (int i = 0; i < n && g_menuOpen; i++) {
+        if (ev[i].type == IN_KEY) menu_key(ev[i].key, 1, now);
+        else if (ev[i].type == IN_CHAR) menu_char(ev[i].ch);
+        else menu_mouse(&ev[i], now);
+    }
+    if (g_menuOpen && !in_captured()) {   // SDL input not taken (yet): arrow keys still work
+        int held = 1;
+        bool esc = key_hit(VK_ESCAPE, front, false, now, NULL), up = key_hit(VK_UP, front, true, now, NULL),
+            down = key_hit(VK_DOWN, front, true, now, NULL), left = key_hit(VK_LEFT, front, true, now, &held),
+            right = key_hit(VK_RIGHT, front, true, now, &held);
+        if (esc) menu_key(41, 1, now);
+        else if (up) menu_key(82, 1, now);
+        else if (down) menu_key(81, 1, now);
+        else if (left) menu_key(80, held, now);
+        else if (right) menu_key(79, held, now);
+    }
+    // Optional quick keys (0 = off in settings.ini).
+    if (key_hit(S.toggleKey, front, false, now, NULL)) {
+        S.mode = (S.mode + 1) % MODE_COUNT;
+        settings_save();
+        wchar_t m[64];
+        _snwprintf(m, 64, L"SkyLyrics: %ls", TR(MODE_EN, MODE_PL)[S.mode]);
+        m[63] = 0;
+        toast(m, now);
+    }
+    int d = key_hit(S.earlierKey, front, true, now, NULL) ? 1 : key_hit(S.laterKey, front, true, now, NULL) ? -1 : 0;
+    if (d) {
+        S.offsetMs = clampi(S.offsetMs + d * 250, -5000, 5000);
+        settings_save();
+        wchar_t m[64];
+        _snwprintf(m, 64, L"SkyLyrics: %+d ms", S.offsetMs);
+        m[63] = 0;
+        toast(m, now);
+    }
+}
+
+static void frame(SDL_Window *win)
+{
+    double now = now_ms(), dt = g_lastMs ? (now - g_lastMs) / 1000.0 : 0.0;
+    g_lastMs = now;
+
+    static int skyFrames;
+    if (g_skyDrawsThisFrame && ++skyFrames == 120) sl_log("sky draws per frame in world: %d", g_skyDrawsThisFrame);
+    g_skyDrawsThisFrame = 0;
+
+    keys(now);
+
+    bool toasting = g_toastUntil > now;
+    if (!toasting) {
+        unsigned serial = 0;
+        float progress = 0, since = 0, dur = 0;
+        int idx = S.mode == MODE_OFF ? -1 : np_current(S.offsetMs, &serial, &progress, &since, &dur);
+        if (idx < 0 && g_menuOpen) {
+            // Preview while choosing a style: a sample line with a 4 s fake timeline.
+            idx = -3;
+            serial = 0;
+            since = (float)fmod(now - g_startMs, 4000.0);
+            progress = since / 4000.0f;
+            dur = 4000;
+        }
+        g_progress = progress;
+        g_since = since;
+        if (idx != g_shownIdx || serial != g_shownSerial) {
+            wchar_t text[512];
+            if (idx == -3) wcscpy(text, TR(L"SkyLyrics ♪ a sample line of lyrics", L"SkyLyrics ♪ przykładowa linijka tekstu"));
+            else np_text(serial, idx, text, 512);
+            if (S.caps) CharUpperBuffW(text, (DWORD)wcslen(text));
+            upload_text(idx >= 0 || idx == -3 ? text : NULL);
+            wchar_t nextText[512];
+            nextText[0] = 0;
+            if (idx == -3) wcscpy(nextText, TR(L"and the next line below it", L"a pod spodem następna linijka"));
+            else if (idx >= 0) np_text(serial, idx + 1, nextText, 512);
+            if (S.caps) CharUpperBuffW(nextText, (DWORD)wcslen(nextText));
+            upload_next(nextText[0] ? nextText : NULL);
+            g_shownIdx = idx;
+            g_shownSerial = serial;
+            g_fadeStart = now;
+            if (idx >= 0 || idx == -3) {   // "around you": where the new line hangs
+                g_rng = g_rng * 1664525u + 1013904223u;
+                float rnd = (float)(g_rng >> 8) / 16777216.0f;   // 0..1
+                float prev = g_lineSide;
+                g_lineSide = S.worldPlace == 0 ? 0.0f : S.worldPlace == 2 ? -1.0f : S.worldPlace == 3 ? 1.0f :
+                    S.worldPlace == 1 ? (prev > 0 ? -1.0f : 1.0f) : (rnd < 0.5f ? -1.0f : 1.0f);
+                g_lineJit = S.worldPlace == 0 ? 0.0f : (rnd - 0.5f) * (S.worldPlace == 4 ? 0.35f : 0.18f);
+                if (S.worldFollow == 2) { g_ancX = g_camX; g_ancZ = g_camZ; }   // shows up where you look now
+            }
+            int ms[MAX_WORDS];
+            int n = idx >= 0 ? np_words(serial, idx, ms, MAX_WORDS) : 0;
+            g_wordTimes = n > 0 && n == g_nw;
+            for (int i = 0; g_wordTimes && i < n; i++) g_w[i].at = (float)ms[i];
+        }
+        if (!g_wordTimes && g_nw > 0) {
+            // No word timing: spread the words over 80% of the line, longer words take longer.
+            // dur grows only until the next line is known, so this runs each frame (cheap).
+            float total = 0, span = fminf(dur > 0 ? dur : 3000, 8000) * 0.8f, acc = 0;
+            for (int i = 0; i < g_nw; i++) total += g_w[i].len + 2;
+            for (int i = 0; i < g_nw; i++) { g_w[i].at = span * acc / total; acc += g_w[i].len + 2; }
+        }
+        if (idx == -3) g_fadeStart = now - 1000;   // preview never fades in again
+    }
+    g_alpha = g_textW ? (float)fmin(1.0, (now - g_fadeStart) / 250.0) : 0.0f;
+
+    if (g_haveMvp) {   // follow the camera's heading slowly, so the text drifts into view
+        float fx = g_mvp[3], fz = g_mvp[11], l = sqrtf(fx * fx + fz * fz);
+        if (l > 1e-4f) {
+            fx /= l; fz /= l;
+            float k = (float)(1.0 - exp(-dt * 1.5));
+            if (fx * g_fwdX + fz * g_fwdZ < -0.95f) k = 1.0f;   // turned around: snap
+            g_fwdX += (fx - g_fwdX) * k;
+            g_fwdZ += (fz - g_fwdZ) * k;
+            l = sqrtf(g_fwdX * g_fwdX + g_fwdZ * g_fwdZ);
+            if (l > 1e-4f) { g_fwdX /= l; g_fwdZ /= l; }
+            g_camX = fx;
+            g_camZ = fz;
+            // Locked: always the view. Glides: eases after the view. Stays: holds still until the
+            // line is well out of view (about 60 degrees), then glides back quickly.
+            float dot = fx * g_ancX + fz * g_ancZ, ka;
+            if (S.worldFollow == 0 || dot < -0.95f) ka = 1.0f;
+            else if (S.worldFollow == 1) ka = (float)(1.0 - exp(-dt * (0.3 + S.worldFollowSpeed * 0.05)));
+            else ka = dot < 0.5f ? (float)(1.0 - exp(-dt * 3.0)) : 0.0f;
+            g_ancX += (fx - g_ancX) * ka;
+            g_ancZ += (fz - g_ancZ) * ka;
+            l = sqrtf(g_ancX * g_ancX + g_ancZ * g_ancZ);
+            if (l > 1e-4f) { g_ancX /= l; g_ancZ /= l; }
+        }
+    }
+
+    if (!g_ready) return;
+    int sw = 0, sh = 0;
+    if (!r_GetWindowSizeInPixels || !r_GetWindowSizeInPixels(win, &sw, &sh) || sw <= 0 || sh <= 0) return;
+
+    // No sky drawn lately = not in a world (main menu, loading): lyrics only if MenuLyrics is on,
+    // in their own look (the look settings are swapped in for this one draw).
+    bool inWorld = g_frame - g_skyFrame < 60 && g_haveMvp;
+    bool lobby = !toasting && !inWorld && S.lobby && S.mode != MODE_OFF;
+    if (g_alpha > 0 && g_textW && (toasting || lobby || (inWorld && S.mode == MODE_SCREEN))) {
+        const int *lk = LOBBY[S.lobbyLook];
+        bool own = lobby && lk[0] >= 0;
+        int keep[4] = { S.style, S.nextLine, S.background, S.bgOpacity };
+        if (own) { S.style = lk[0]; S.nextLine = lk[1]; S.background = lk[2]; S.bgOpacity = lk[3]; }
+        float size = own ? lk[5] : S.screenSize, y = own ? lk[4] : S.screenY;
+        float hpx = 0.05f * sh * size / 100.0f, wpx = hpx * g_textW / g_textH;
+        if (wpx > sw * 0.85f) { hpx *= sw * 0.85f / wpx; wpx = sw * 0.85f; }
+        float cy = 1.0f - 2.0f * y / 100.0f;
+        Basis b = { { 0, cy, 0 }, { 2.0f / sw, 0, 0 }, { 0, 2.0f / sh, 0 }, wpx / 2, hpx / 2 };
+        draw_screen(sw, sh, &b, NULL, NULL);
+        if (own) { S.style = keep[0]; S.nextLine = keep[1]; S.background = keep[2]; S.bgOpacity = keep[3]; }
+    }
+    {   // colours from the album cover, when the cover changes
+        static unsigned albumSerial = ~0u;
+        int pl = 0;
+        unsigned ser = np_info_serial(&pl);
+        if (ser != albumSerial) {
+            wchar_t t[MAX_PATH], a[MAX_PATH], art[MAX_PATH];
+            np_info(t, a, art, MAX_PATH, &ser, &pl);
+            album_update(art);
+            albumSerial = ser;
+        }
+    }
+    if (S.widget) {   // what is playing: cover, title, artist, equaliser bars
+        static unsigned widSerial = ~0u;
+        static int widCover = -1;
+        static bool widHas;
+        static float widAlpha;
+        int playing = 0;
+        unsigned ser = np_info_serial(&playing);
+        static int widStyle = -1;
+        static float widScale;
+        static bool widMenu;
+        float ws = fminf(4.0f, (float)sh / 1080.0f * S.widgetSize / 100.0f);
+        g_scrW = (float)sw;
+        g_scrH = (float)sh;
+        if (ser != widSerial || widCover != S.widgetCover || widStyle != S.widgetStyle || ws != widScale || widMenu != g_menuOpen) {
+            wchar_t t[256], a[256], art[256];
+            np_info(t, a, art, 256, &ser, &playing);
+            widHas = t[0] != 0;
+            widMenu = g_menuOpen;
+            if (widHas) widget_render(t, a, art, ws);
+            else if (g_menuOpen) {   // nothing playing: a sample panel, so it can still be placed
+                widget_render(L"SkyLyrics", TR(L"Drag me with the mouse", L"Przeciągnij mnie myszką"), L"", ws);
+                widHas = true;
+            }
+            widScale = ws;
+            widSerial = ser;
+            widCover = S.widgetCover;
+            widStyle = S.widgetStyle;
+        }
+        float target = widHas && (playing || g_menuOpen) ? 1.0f : 0.0f;
+        widAlpha += (target - widAlpha) * (float)fmin(1.0, dt * 6.0);
+        g_wW = 0;
+        if (widAlpha > 0.01f && g_widPW) {   // drawn 1:1 on whole pixels, so it stays sharp
+            float w = (float)g_widPW, h = (float)g_widPH, m = floorf(24.0f * sh / 1080.0f);
+            float x0 = (S.widgetCorner & 1) ? sw - w - m : m, y0 = (S.widgetCorner & 2) ? sh - h - m : m;
+            if (S.widgetCorner == 4) { x0 = floorf((sw - w) * S.widgetX / 1000.0f); y0 = floorf((sh - h) * S.widgetY / 1000.0f); }
+            g_wX0 = x0; g_wY0 = y0; g_wW = w; g_wH = h;
+            Overlay ov = { g_widTex, { x0 / sw * 2 - 1, 1 - (y0 + h) / sh * 2, (x0 + w) / sw * 2 - 1, 1 - y0 / sh * 2 }, widAlpha,
+                { (WID_W - 56.0f) / WID_W, (S.widgetStyle == WSTYLE_LINE ? 41.0f : 24.0f) / WID_H, (WID_W - 20.0f) / WID_W,
+                  (S.widgetStyle == WSTYLE_LINE ? 63.0f : 46.0f) / WID_H }, playing ? 1.0f : 0.1f, { w / UI_MAX_W, h / WID_TEX_H },
+                { 0, 0, 0, 0 }, 0 };
+            float prog = S.widgetProgress ? np_song_progress() : -1;
+            if (prog >= 0) {   // thin line under the text
+                float py = S.widgetStyle == WSTYLE_LINE ? 80.0f : 92.0f, px1 = S.widgetStyle == WSTYLE_LINE ? WID_W - 66.0f : WID_W - 22.0f;
+                float t = fmaxf(1.0f / h, 3.0f / WID_H);   // at least one pixel
+                ov.prog[0] = g_widTX / WID_W; ov.prog[2] = px1 / WID_W;
+                ov.prog[1] = py / WID_H; ov.prog[3] = py / WID_H + t;
+                ov.progVal = prog;
+            }
+            draw_screen(sw, sh, NULL, &ov, NULL);
+        }
+    }
+    else g_wW = 0;
+    if (g_menuOpen) {
+        float scale = fminf(2.0f, fmaxf(0.75f, (float)sh / 1080.0f));
+        static float menuScale;
+        if (scale != menuScale) { menuScale = scale; g_menuDirty = true; }
+        if (g_menuDirty) { menu_render(scale); g_menuDirty = false; }
+        float w = (float)g_menuPW, h = (float)g_menuPH;
+        if (g_menuPX < 0) { g_menuPX = floorf(40 * scale); g_menuPY = floorf((sh - h) / 2); }
+        float x0 = floorf(fmaxf(0, fminf(g_menuPX, sw - w))), y0 = floorf(fmaxf(0, fminf(g_menuPY, sh - h)));
+        g_mX0 = x0; g_mY0 = y0; g_mScale = w / MENU_W;
+        Overlay ov = { g_menuTex, { x0 / sw * 2 - 1, 1 - (y0 + h) / sh * 2, (x0 + w) / sw * 2 - 1, 1 - y0 / sh * 2 }, 1.0f,
+            { 0, 0, 0, 0 }, 0, { w / UI_MAX_W, h / UI_MAX_H } };
+        draw_screen(sw, sh, NULL, &ov, NULL);
+        if (g_alpha > 0 && g_textW) {   // live preview of the style inside the box
+            float bx0 = x0 + (MENU_PAD + 6) * scale, bx1 = x0 + (MENU_W - MENU_PAD - 6) * scale,
+                by0 = y0 + (PREV_Y + 28) * scale, by1 = y0 + (PREV_Y + PREV_H - 6) * scale;
+            float hpx = (by1 - by0) * (S.nextLine ? 0.24f : 0.3f), wpx = hpx * g_textW / g_textH;
+            if (wpx > (bx1 - bx0) * 0.8f) { hpx *= (bx1 - bx0) * 0.8f / wpx; wpx = (bx1 - bx0) * 0.8f; }
+            float midY = (by0 + by1) / 2 - (S.nextLine && g_nextW ? hpx * 0.45f : 0);
+            float cx = (bx0 + bx1) / 2 / sw * 2 - 1, cy = 1 - midY / sh * 2;
+            Basis pb = { { cx, cy, 0 }, { 2.0f / sw, 0, 0 }, { 0, 2.0f / sh, 0 }, wpx / 2, hpx / 2 };
+            int clip[4] = { (int)bx0, (int)(sh - by1), (int)(bx1 - bx0), (int)(by1 - by0) };
+            draw_screen(sw, sh, &pb, NULL, clip);
+        }
+    }
+    // The track line in the menu changes with the music.
+    static unsigned lastSerial;
+    if (g_menuOpen && g_shownSerial != lastSerial) g_menuDirty = true;
+    lastSerial = g_shownSerial;
+}
+
+// ---------------------------------------------------------------- exports
+// Never called from DllMain (loader lock): the first hooked call loads the real SDL.
+static bool resolve(void)
+{
+    if (g_real) return r_SwapWindow && r_GetProcAddress;
+    wchar_t path[MAX_PATH];
+    sl_path(path, L"SDL3_real.dll");
+    g_real = LoadLibraryW(path);
+    if (!g_real) { sl_log("cannot load SDL3_real.dll"); return false; }
+    r_SwapWindow = (PFN_SwapWindow)GetProcAddress(g_real, "SDL_GL_SwapWindow");
+    r_GetProcAddress = (PFN_GetProcAddress)GetProcAddress(g_real, "SDL_GL_GetProcAddress");
+    r_GetWindowSizeInPixels = (PFN_GetWindowSizeInPixels)GetProcAddress(g_real, "SDL_GetWindowSizeInPixels");
+    sl_log("SkyLyrics " SL_VERSION ": real SDL3 loaded");
+    return r_SwapWindow && r_GetProcAddress;
+}
+
+HMODULE sl_real_module(void)
+{
+    resolve();
+    return g_real;
+}
+
+bool SDL_GL_SwapWindow(SDL_Window *window)
+{
+    if (!resolve()) return false;
+    if (!g_glTried) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        g_qpcToMs = 1000.0 / (double)f.QuadPart;
+        g_startMs = now_ms();
+        g_pl = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_POLISH;
+        settings_load();
+        gl_init();
+        np_start();
+    }
+    frame(window);
+    g_frame++;
+    return r_SwapWindow(window);
+}
+
+SDL_FunctionPointer SDL_GL_GetProcAddress(const char *proc)
+{
+    if (!resolve()) return NULL;
+    SDL_FunctionPointer fn = r_GetProcAddress(proc);
+    if (!fn || !proc) return fn;
+#define WRAP(name) if (!strcmp(proc, #name)) { name##_ = (PFN_##name)fn; return (SDL_FunctionPointer)hk_##name; }
+    WRAP(glShaderSource)
+    WRAP(glAttachShader)
+    WRAP(glGetUniformLocation)
+    WRAP(glProgramUniformMatrix4fv)
+    WRAP(glUseProgram)
+    WRAP(glDrawElements)
+    WRAP(glDrawArrays)
+    return fn;
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
+{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) { g_self = inst; DisableThreadLibraryCalls(inst); }
+    return TRUE;
+}
