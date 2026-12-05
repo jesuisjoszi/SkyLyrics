@@ -22,6 +22,7 @@ void np_track(wchar_t *buf, int cap);              // "Artist – Title" or empt
 void np_info(wchar_t *title, wchar_t *artist, wchar_t *art, int cap, unsigned *serial, int *playing);
 unsigned np_info_serial(int *playing);
 float np_song_progress(void);                      // 0..1 through the song, -1 = unknown
+void np_open_url(const wchar_t *url);              // in the default browser (menu help link)
 
 #include <stdbool.h>
 HMODULE sl_real_module(void);                      // SDL3_real.dll / the renamed libSDL3.so (loaded on first use)

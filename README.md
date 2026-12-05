@@ -255,7 +255,8 @@ Nothing is added to worlds or servers.
 - **No lyrics for a song**: none of the sources has it, or the player reports a strange title.
   The song name still shows in the panel. Lyrics found later are picked up the next time.
 - **Lyrics are early or late**: use General > Timing.
-- **Something else**: open the log from the setup window and include it when you report a problem.
+- **Something else**: ask on [Discord](https://discord.com/invite/6cmUR94bhA) (the in-game menu has a
+  *Help on Discord* button too) and include the log from the setup window.
 
 ## Build from source
 

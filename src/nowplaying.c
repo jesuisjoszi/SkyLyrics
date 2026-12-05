@@ -406,3 +406,28 @@ unsigned np_info_serial(int *playing)   // cheap per-frame check before np_info
     LeaveCriticalSection(&g_cs);
     return s;
 }
+
+// Opens a fixed https link in the default browser (the menu's Discord help button). Clicks only,
+// never per frame. Windows: explorer.exe hands URLs to the default browser (no shell32 needed).
+void np_open_url(const wchar_t *url)
+{
+#ifdef _WIN32
+    wchar_t cmd[512];
+    _snwprintf(cmd, 512, L"explorer.exe \"%ls\"", url);
+    cmd[511] = 0;
+    STARTUPINFOW si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#else
+    char u[512];
+    if (sl_utf8(url, -1, u, sizeof u) <= 0) return;
+    // sh starts xdg-open in the background and exits at once, so waiting for it never blocks
+    // and leaves no zombie (xdg-open can wait for the browser on some desktops)
+    pid_t child;
+    char *argv[] = { "sh", "-c", "xdg-open \"$0\" >/dev/null 2>&1 &", u, NULL };
+    if (posix_spawnp(&child, "sh", NULL, NULL, argv, environ) == 0) waitpid(child, NULL, 0);
+#endif
+}

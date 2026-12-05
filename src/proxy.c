@@ -742,6 +742,8 @@ static const char *FS =
 #define MENU_PAD 24
 #define SEARCH_X0 300
 #define CLOSE_X0 (MENU_W - 60)
+#define HELP_X0 (MENU_W - MENU_PAD - 180)   // "Help on Discord" button in the now-playing row
+#define HELP_URL L"https://discord.com/invite/6cmUR94bhA"
 #define TAB_Y 92
 #define TAB_H 40
 #define LIST_Y 148
@@ -1485,8 +1487,13 @@ static void menu_render(float s)
     wchar_t track[256];
     np_track(track, 256);
     ui_text(F_ROWB, L"♪", MENU_PAD, 56, MENU_PAD + 18, 82, GOLD, 255, DT_VCENTER);
-    ui_text(F_SMALLB, track[0] ? track : TR(L"Nothing is playing", L"Nic nie gra"), MENU_PAD + 22, 56, MENU_W - MENU_PAD, 82,
+    ui_text(F_SMALLB, track[0] ? track : TR(L"Nothing is playing", L"Nic nie gra"), MENU_PAD + 22, 56, HELP_X0 - 10, 82,
         track[0] ? TEXT : SUB, 255, DT_VCENTER);
+    // Where to ask for help: opens the Discord invite in the browser
+    ui_rect(HELP_X0, 57, MENU_W - MENU_PAD, 81, 10, 0, WHITE, 15);
+    ui_rect(HELP_X0, 57, MENU_W - MENU_PAD, 81, 10, 1, GOLD, 120);
+    ui_text(F_SMALLB, TR(L"Help on Discord", L"Pomoc na Discordzie"), HELP_X0, 57, MENU_W - MENU_PAD, 81, GOLD, 255,
+        DT_CENTER | DT_VCENTER);
 
     // Tabs: one segmented bar, the open tab is a gold pill
     ui_rect(MENU_PAD, TAB_Y, MENU_W - MENU_PAD, TAB_Y + TAB_H, 13, 0, WHITE, 12);
@@ -1711,6 +1718,11 @@ static void menu_mouse(const InEvent *e, double now)
         if (e->key != 1 || x < 0 || y < 0 || x >= MENU_W || y >= MENU_H) return;
         g_menuDirty = true;
         if (y >= 14 && y < 50 && x >= CLOSE_X0) { menu_close(); return; }
+        if (y >= 56 && y < 82 && x >= HELP_X0 && x < MENU_W - MENU_PAD) {
+            static double lastHelp = -1e9;   // one browser tab per click, not one per double click
+            if (now - lastHelp > 2000) { lastHelp = now; np_open_url(HELP_URL); }
+            return;
+        }
         if (y >= 14 && y < 50 && x >= SEARCH_X0 && x < CLOSE_X0 - 10) { g_searchFocus = true; return; }
         g_searchFocus = false;
         if (y >= TAB_Y && y < TAB_Y + TAB_H) {
