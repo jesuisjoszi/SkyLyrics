@@ -1,7 +1,7 @@
 # SkyLyrics
 
 The lyrics of the music you play on your PC, live in Hytale: written in the sky, floating around you
-or as a line on screen. Synced line by line and word by word, with 22 styles, 12 presets, fonts,
+or as a line on screen. Synced line by line and word by word, with 27 styles, 12 presets, fonts,
 colours from the album cover and a now-playing panel.
 
 ![SkyLyrics under the aurora](docs/night.jpg)
@@ -42,6 +42,20 @@ The same setup window also has:
 | Open settings file | Opens `settings.ini` in Notepad |
 | Open log | Opens `skylyrics.log` of the chosen game |
 
+### Linux (experimental)
+
+For the Hytale client of the normal launcher (not the Flatpak one), on its own: not next to
+Aurora Shaders on Linux yet. No album cover and no cover colours on Linux yet.
+
+1. Download `SkyLyrics-<version>-linux.tar.gz` from [Releases](../../releases) and extract it.
+2. Close Hytale and run `bash install.sh` in the extracted folder (`bash install.sh uninstall`
+   removes it again; `--client release` or `--client pre-release` picks the game).
+
+It needs `python3`, `gdbus` (GLib) and Cairo, which most desktops already have. The song comes from
+any player that shows in the desktop's media controls (MPRIS): Spotify, browsers, most players.
+Settings live in `~/.config/skylyrics/settings.ini`, found lyrics in `~/.cache/skylyrics`. Windows
+font names fall back to the closest installed font.
+
 ## Where the lyrics show
 
 Chosen in **General > Show lyrics**.
@@ -49,13 +63,13 @@ Chosen in **General > Show lyrics**.
 | Mode | Description |
 | --- | --- |
 | In the sky | Big letters on the sky dome, above the horizon, always behind the world |
-| Around you | Lines placed in the world a few blocks from you; they can appear ahead or to the sides and follow you as you turn |
+| Around you | Lines placed in the world a few blocks from you; they can appear ahead or to the sides and follow you as you turn, or stay where they appeared while you walk on |
 | On screen | A line on the screen like subtitles |
 | Off | Nothing is shown |
 
 ## Styles
 
-Chosen in **Look > Style**. The first 14 animate the whole line, the last 8 animate every word on its own.
+Chosen in **Look > Style**. The first 14 animate the whole line, the other 13 animate every word on its own.
 
 ![The in-game menu](docs/menu.png)
 
@@ -90,6 +104,11 @@ Chosen in **Look > Style**. The first 14 animate the whole line, the last 8 anim
 | Spiral | Words laid along a slowly turning spiral |
 | Stairs | Every word one step lower |
 | One word | Only the word being sung, big, in the middle |
+| Stack | The words built into a block of short rows, short words small and long ones big; each pops when sung |
+| Shaking words | Every word trembles, the one being sung the most |
+| Wavy words | A wave runs along the line |
+| Zoom in | Each word flies in big from the front and settles into the line |
+| Swinging words | The words rock like hanging signs |
 
 When a song has word timing the words follow it exactly; otherwise the words are spread over the line.
 
@@ -117,8 +136,9 @@ one go. Changing any of those afterwards switches back to *Own settings*.
 Ice, Lime, and *From the album cover*, which picks the main and accent colour from the cover of the
 song that is playing.
 
-**Fonts** (Look > Font), all shipped with Windows 10 / 11: Segoe UI, Bahnschrift, Georgia,
-Trebuchet MS, Arial, Impact, Segoe Print, Segoe Script, Comic Sans MS, Consolas, Gabriola.
+**Fonts** (Look > Font): Segoe UI, Bahnschrift, Georgia, Trebuchet MS, Arial, Impact, Segoe Print,
+Segoe Script, Comic Sans MS, Consolas, Gabriola (shipped with Windows 10 / 11), Lexend and Noto Sans
+(Hytale's own fonts, read from the game folder) and Pixel (Lexend in big square pixels).
 **Weight**: Normal, Semibold, Bold, Extra bold.
 
 ## Settings
@@ -140,9 +160,11 @@ menu. The search box at the top finds a setting by name. Changes apply at once a
 | Setting | Range | Description |
 | --- | --- | --- |
 | Preset | 12 presets | Ready-made looks, see above |
-| Style | 22 styles | How the line appears and moves |
+| Style | 27 styles | How the line appears and moves |
 | Colours | 13 palettes | Main and accent colour |
 | Font / Weight / Capitals | | Typeface, boldness, CAPITAL LETTERS |
+| Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |
+| Particles | Off / Notes / Stars / Notes and stars / Hearts / Sparkles / Confetti / Snow / Everything | Little things around the text: rising notes, stars or hearts, sparkles twinkling over the words, confetti shot up on each new line, falling snow |
 | Next line below | on / off | The upcoming line, smaller, under the current one |
 | Background behind the text | on / off | A dark rounded box, easier to read on a bright sky |
 | Background opacity | 10 to 90 % | How dark that box is |
@@ -161,7 +183,8 @@ menu. The search box at the top finds a setting by name. Changes apply at once a
 | --- | --- | --- |
 | Placement | Ahead / Left and right in turn / Left / Right / Random side | Where each new line appears |
 | Side angle | 10 to 80 degrees | How far to the side the lines appear |
-| Following | Locked in view / Glides after you / Stays until you look away | How the text follows when you turn |
+| Following | Locked in view / Glides after you / Stays until you look away / Stays in the world | How the text follows you; with *Stays in the world* each line stays where it appeared and the next one shows up in front of you, while the old one fades out |
+| Old line stays | 0 to 10 s | With *Stays in the world*: how long the line before stays at its spot before it fades out (1 s by default, 0 = at once) |
 | Following speed | 1 to 100 % | How quickly the text catches up when gliding |
 | Keep in view | on / off | Never lets the text drift far from where you look |
 | Gentle floating | on / off | The text bobs gently up and down |
@@ -238,3 +261,5 @@ Nothing is added to worlds or servers.
 
 Windows x64, PowerShell 5.1 and Python 3. `.\build.ps1` downloads the Zig compiler once,
 `.\install.ps1 [-Client release]` installs, `tools\package.ps1` makes the release zip.
+`.\build-linux.ps1` cross-compiles the Linux `libSDL3.so` with the same Zig (`src/linux_compat.c`
+stands in for the Windows parts).

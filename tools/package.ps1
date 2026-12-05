@@ -1,5 +1,6 @@
 # Makes the player download for a GitHub release: dist\SkyLyrics-<version>.zip
 #   SkyLyrics.cmd, setup.ps1, install.ps1, README.md, build\SDL3.dll, build\skylyrics-helper.ps1, build\version.txt
+#   and, after .\build-linux.ps1, dist\SkyLyrics-<version>-linux.tar.gz
 # Run .\build.ps1 first. Upload the zip as a release asset with the tag v<version>:
 # setup.ps1 "Update from GitHub" takes the first .zip of the latest release.
 $ErrorActionPreference = 'Stop'
@@ -19,3 +20,19 @@ Pop-Location
 if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
 Write-Host "Made $zip"
 Write-Host "SHA-256 $((Get-FileHash $zip -Algorithm SHA256).Hash)"
+
+# Linux download (after .\build-linux.ps1): a .tar.gz, never a .zip, so setup.ps1 keeps taking the Windows zip.
+$lin = Join-Path $root 'build\linux'
+if (Test-Path (Join-Path $lin 'libSDL3.so')) {
+    $lstage = Join-Path $stage "SkyLyrics-$ver-linux"
+    New-Item -ItemType Directory $lstage | Out-Null
+    foreach ($f in 'libSDL3.so', 'skylyrics-helper.py', 'install.sh', 'version.txt') { Copy-Item (Join-Path $lin $f) $lstage }
+    Copy-Item (Join-Path $root 'README.md') $lstage
+    $tgz = Join-Path $dist "SkyLyrics-$ver-linux.tar.gz"
+    if (Test-Path $tgz) { throw "$tgz exists already: move it away first" }
+    Push-Location $stage
+    & (Join-Path $env:SystemRoot 'System32\tar.exe') -c -z -f $tgz "SkyLyrics-$ver-linux"
+    Pop-Location
+    if ($LASTEXITCODE -ne 0) { throw "tar (linux) failed ($LASTEXITCODE)" }
+    Write-Host "Made $tgz"
+}

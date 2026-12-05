@@ -1,0 +1,18 @@
+/* libSDL3.so exports only the hooked SDL functions (tools/gen_exports.py HOOKED); every other
+   SDL symbol comes from the game's own library through DT_NEEDED. Same version node as SDL3. */
+SDL3_0.0.0 {
+  global:
+    SDL_GL_GetProcAddress;
+    SDL_GL_SwapWindow;
+    SDL_GetGlobalMouseState;
+    SDL_GetKeyboardState;
+    SDL_GetMouseState;
+    SDL_GetRelativeMouseState;
+    SDL_GetWindowSizeInPixels;
+    SDL_PeepEvents;
+    SDL_PollEvent;
+    SDL_SetWindowMouseGrab;
+    SDL_SetWindowRelativeMouseMode;
+  local:
+    *;
+};

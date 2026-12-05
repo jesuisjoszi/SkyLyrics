@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+#endif
 
 typedef struct { int ms; int off; int woff, wn; } Line;   // wn = word times (0 = none)
 typedef struct { Line *l; int n, cap; wchar_t *t; int tlen, tcap; int *w; int wlen, wcap; } Set;
@@ -20,7 +27,9 @@ static wchar_t g_track[256];       // "Artist – Title", empty when nothing pla
 static wchar_t g_title[256], g_artist[256], g_art[MAX_PATH];
 static unsigned g_infoSerial;      // bumps on a new track or cover
 static double g_qpcToMs;
+#ifdef _WIN32
 static HANDLE g_job;
+#endif
 static volatile LONG g_started;
 
 static double now_ms(void)
@@ -134,6 +143,7 @@ static void handle_record(char *line)
     }
 }
 
+#ifdef _WIN32
 // Starts the helper with only its stdout pipe inherited (not the game's other handles).
 static HANDLE spawn(HANDLE *readEnd)
 {
@@ -178,20 +188,62 @@ static HANDLE spawn(HANDLE *readEnd)
     *readEnd = rd;
     return pi.hProcess;
 }
+#else
+// Linux: python3 skylyrics-helper.py with only the pipe as stdout / stderr (the pipe is
+// close-on-exec, so the game's end never leaks). The helper quits when the game is gone.
+static pid_t spawn(int *readEnd)
+{
+    int fd[2];
+    if (pipe2(fd, O_CLOEXEC)) return 0;
+    wchar_t w[MAX_PATH];
+    char helper[MAX_PATH * 4], pid[16];
+    sl_path(w, L"skylyrics-helper.py");
+    sl_utf8(w, -1, helper, sizeof helper);
+    snprintf(pid, sizeof pid, "%d", (int)getpid());
+    char *argv[] = { "python3", "-I", helper, "--parent-pid", pid, NULL };
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
+    posix_spawn_file_actions_adddup2(&fa, fd[1], 2);
+    pid_t child = 0;
+    int err = posix_spawnp(&child, "python3", &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    close(fd[1]);
+    if (err) { close(fd[0]); sl_log("cannot start python3 for the helper (error %d)", err); return 0; }
+    *readEnd = fd[0];
+    return child;
+}
+#endif
 
+#ifdef _WIN32
 static DWORD WINAPI reader(void *arg)
+#else
+static void *reader(void *arg)
+#endif
 {
     (void)arg;
     static char buf[65536];
     int fails = 0;
     for (;;) {
-        HANDLE rd = NULL;
         double started = now_ms();
+#ifdef _WIN32
+        HANDLE rd = NULL;
         HANDLE proc = spawn(&rd);
+#else
+        int rd = -1;
+        pid_t proc = spawn(&rd);
+#endif
         if (proc) {
             int len = 0;
+#ifdef _WIN32
             DWORD got;
             while (ReadFile(rd, buf + len, (DWORD)(sizeof buf - 1 - len), &got, NULL) && got) {
+#else
+            ssize_t got;
+            while ((got = read(rd, buf + len, sizeof buf - 1 - len)) > 0 || (got < 0 && errno == EINTR)) {
+                if (got < 0) continue;
+#endif
                 len += (int)got;
                 buf[len] = 0;
                 char *start = buf, *nl;
@@ -205,12 +257,19 @@ static DWORD WINAPI reader(void *arg)
                 if (len == (int)sizeof buf - 1) len = 0;   // absurd line: drop it
                 memmove(buf, start, len);
             }
+#ifdef _WIN32
             CloseHandle(rd);
             WaitForSingleObject(proc, 2000);
             DWORD code = 0;
             GetExitCodeProcess(proc, &code);
             CloseHandle(proc);
             sl_log("helper exited (code %lu)", code);
+#else
+            close(rd);
+            int status = 0;
+            for (int i = 0; i < 20 && waitpid(proc, &status, WNOHANG) == 0; i++) usleep(100000);
+            sl_log("helper exited (code %d)", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+#endif
         }
         EnterCriticalSection(&g_cs);
         g_playing = 0;
@@ -228,6 +287,7 @@ void np_start(void)
     QueryPerformanceFrequency(&f);
     g_qpcToMs = 1000.0 / (double)f.QuadPart;
     InitializeCriticalSection(&g_cs);
+#ifdef _WIN32
     g_job = CreateJobObjectW(NULL, NULL);
     if (g_job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
@@ -237,6 +297,10 @@ void np_start(void)
     }
     HANDLE t = CreateThread(NULL, 0, reader, NULL, 0, NULL);
     if (t) CloseHandle(t);
+#else
+    pthread_t t;
+    if (!pthread_create(&t, NULL, reader, NULL)) pthread_detach(t);
+#endif
 }
 
 int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, float *durMs)

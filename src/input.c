@@ -11,10 +11,15 @@
 
 typedef union { unsigned type; unsigned long long align; unsigned char b[128]; } SdlEvent;
 
+#ifdef _WIN32
 #define SL_STUB(name) \
     __attribute__((used)) void *slot_##name = (void *)hk_##name; \
     __asm__(".text\n.globl " #name "\n.def " #name "; .scl 2; .type 32; .endef\n.p2align 4\n" \
             #name ":\n\tjmp *slot_" #name "(%rip)\n");
+#else
+// Linux: the exported name is our hook itself (linux/exports.map lists it).
+#define SL_STUB(name) extern __typeof__(hk_##name) name __attribute__((alias("hk_" #name), visibility("default")));
+#endif
 
 #define REAL(ret, name, args) \
     typedef ret (*PFN_##name) args; static PFN_##name r_##name; \
@@ -222,6 +227,36 @@ static bool hk_SDL_GetWindowSizeInPixels(void *w, int *pw, int *ph)
 {
     return real_SDL_GetWindowSizeInPixels() ? r_SDL_GetWindowSizeInPixels(w, pw, ph) : false;
 }
+
+#ifndef _WIN32
+// Linux stand-ins for GetAsyncKeyState / the foreground window: SDL's own keyboard state
+// (keys stay Windows virtual-key codes in settings.ini, mapped to SDL scancodes here).
+static int vk_scancode(int vk)
+{
+    if (vk >= 'A' && vk <= 'Z') return 4 + vk - 'A';
+    if (vk >= '1' && vk <= '9') return 30 + vk - '1';
+    if (vk >= 0x70 && vk <= 0x7B) return 58 + vk - 0x70;   // F1..F12
+    if (vk >= 0x61 && vk <= 0x69) return 89 + vk - 0x61;   // numpad 1..9
+    switch (vk) {
+    case '0': return 39;
+    case 0x08: return 42; case 0x09: return 43; case 0x0D: return 40; case 0x13: return 72;
+    case 0x1B: return 41; case 0x20: return 44; case 0x21: return 75; case 0x22: return 78;
+    case 0x23: return 77; case 0x24: return 74; case 0x25: return 80; case 0x26: return 82;
+    case 0x27: return 79; case 0x28: return 81; case 0x2D: return 73; case 0x2E: return 76;
+    case 0x60: return 98;
+    }
+    return 0;
+}
+
+bool in_vk_down(int vk)
+{
+    int sc = vk_scancode(vk);
+    const bool *s = sc && real_SDL_GetKeyboardState() ? r_SDL_GetKeyboardState(NULL) : NULL;
+    return s && s[sc];
+}
+
+bool in_focused(void) { return real_SDL_GetKeyboardFocus() && r_SDL_GetKeyboardFocus() != NULL; }
+#endif
 
 SL_STUB(SDL_PollEvent)
 SL_STUB(SDL_PeepEvents)

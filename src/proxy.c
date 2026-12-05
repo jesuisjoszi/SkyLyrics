@@ -17,6 +17,9 @@
 #include <stdarg.h>
 #include <string.h>
 #include <math.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #define SL_VERSION "0.1.0"
 #define SETTINGS_VERSION 2
@@ -28,7 +31,13 @@ typedef bool (*PFN_SwapWindow)(SDL_Window *);
 typedef SDL_FunctionPointer (*PFN_GetProcAddress)(const char *);
 typedef bool (*PFN_GetWindowSizeInPixels)(SDL_Window *, int *, int *);
 
-static HMODULE g_self, g_real;
+#ifdef _WIN32
+static HMODULE g_self;
+#define SL_REAL_FILE L"SDL3_real.dll"
+#else
+#define SL_REAL_FILE L"libSDL3.skylyrics-original.so"   // the game's own libSDL3.so, renamed by install.sh
+#endif
+static HMODULE g_real;
 static PFN_SwapWindow r_SwapWindow;
 static PFN_GetProcAddress r_GetProcAddress;
 static PFN_GetWindowSizeInPixels r_GetWindowSizeInPixels;
@@ -39,8 +48,15 @@ static int g_logLines;
 
 void sl_path(wchar_t *out, const wchar_t *file)
 {
+#ifdef _WIN32
     GetModuleFileNameW(g_self, out, MAX_PATH);
     wchar_t *slash = wcsrchr(out, L'\\');
+#else
+    Dl_info di;
+    out[0] = 0;
+    if (dladdr((void *)sl_path, &di) && di.dli_fname) MultiByteToWideChar(CP_UTF8, 0, di.dli_fname, -1, out, MAX_PATH);
+    wchar_t *slash = wcsrchr(out, L'/');
+#endif
     if (slash) slash[1] = 0;
     wcsncat(out, file, MAX_PATH - wcslen(out) - 1);
 }
@@ -78,18 +94,20 @@ static const wchar_t *MODE_PL[MODE_COUNT] = { L"Na niebie", L"Przy graczu", L"Na
 
 // Styles: the shader switches on the index, so the order is part of the settings format.
 // From WORD_FIRST on, every word is its own quad with its own time (word styles).
-#define STYLE_COUNT 22
+#define STYLE_COUNT 27
 #define WORD_FIRST 14
 static const wchar_t *STYLE_EN[STYLE_COUNT] = {
     L"Classic", L"Glow", L"Karaoke", L"Wave", L"Typewriter", L"Rainbow", L"Gradient",
     L"Neon", L"Shimmer", L"Arc", L"Pulse", L"Rise", L"Shadow", L"Aurora",
     L"Floating words", L"Word by word", L"Falling words", L"Assemble", L"Bouncing words",
-    L"Spiral", L"Stairs", L"One word" };
+    L"Spiral", L"Stairs", L"One word", L"Stack", L"Shaking words", L"Wavy words", L"Zoom in",
+    L"Swinging words" };
 static const wchar_t *STYLE_PL[STYLE_COUNT] = {
     L"Klasyczny", L"Poświata", L"Karaoke", L"Fala", L"Maszyna do pisania", L"Tęcza", L"Gradient",
     L"Neon", L"Połysk", L"Łuk", L"Puls", L"Wznoszenie", L"Cień", L"Zorza",
     L"Słowa w niebie", L"Słowo po słowie", L"Spadające słowa", L"Rozsypane", L"Skaczące słowa",
-    L"Wir", L"Schody", L"Jedno słowo" };
+    L"Wir", L"Schody", L"Jedno słowo", L"Stos", L"Drżące słowa", L"Falujące słowa", L"Najazd",
+    L"Kołyszące się słowa" };
 
 #define PALETTE_COUNT 12
 static const float PALETTES[PALETTE_COUNT][6] = {   // main colour, accent colour
@@ -116,9 +134,12 @@ static const wchar_t *PALETTE_PL[PALETTE_COUNT + 1] = {
 static float g_album[6] = { 1, 1, 1, 0.70f, 0.82f, 1 };   // filled from the cover (album_update)
 
 // Lyric fonts (all ship with Windows 10 / 11) and weights.
-#define FONT_COUNT 11
+#define FONT_COUNT 14
+#define FONT_PIXEL 13   // "Pixel": Lexend drawn PIXK times smaller without smoothing, then blown up into blocks
+#define PIXK 6
 static const wchar_t *FONTS[FONT_COUNT] = { L"Segoe UI", L"Bahnschrift", L"Georgia", L"Trebuchet MS", L"Arial",
-    L"Impact", L"Segoe Print", L"Segoe Script", L"Comic Sans MS", L"Consolas", L"Gabriola" };
+    L"Impact", L"Segoe Print", L"Segoe Script", L"Comic Sans MS", L"Consolas", L"Gabriola",
+    L"Lexend", L"Noto Sans", L"Pixel" };   // Lexend / Noto Sans: Hytale's own, see fonts_load
 #define WEIGHT_COUNT 4
 static const int WEIGHTS[WEIGHT_COUNT] = { FW_NORMAL, FW_SEMIBOLD, FW_BOLD, FW_BLACK };
 static const wchar_t *WEIGHT_EN[WEIGHT_COUNT] = { L"Normal", L"Semibold", L"Bold", L"Extra bold" };
@@ -146,9 +167,23 @@ static const wchar_t *LOBBY_PL[LOBBY_COUNT] = { L"Napisy na dole", L"Karaoke", L
 #define PLACE_COUNT 5
 static const wchar_t *PLACE_EN[PLACE_COUNT] = { L"Ahead", L"Left and right in turn", L"Left", L"Right", L"Random side" };
 static const wchar_t *PLACE_PL[PLACE_COUNT] = { L"Na wprost", L"Na zmianę lewo i prawo", L"Po lewej", L"Po prawej", L"Losowo" };
-#define FOLLOW_COUNT 3
-static const wchar_t *FOLLOW_EN[FOLLOW_COUNT] = { L"Locked in view", L"Glides after you", L"Stays until you look away" };
-static const wchar_t *FOLLOW_PL[FOLLOW_COUNT] = { L"Przyklejony do widoku", L"Płynie za tobą", L"Zostaje, aż odwrócisz wzrok" };
+#define FOLLOW_COUNT 4
+#define FOLLOW_WORLD 3   // each line stays where it appeared; you can walk past it
+static const wchar_t *FOLLOW_EN[FOLLOW_COUNT] = { L"Locked in view", L"Glides after you", L"Stays until you look away",
+    L"Stays in the world" };
+static const wchar_t *FOLLOW_PL[FOLLOW_COUNT] = { L"Przyklejony do widoku", L"Płynie za tobą", L"Zostaje, aż odwrócisz wzrok",
+    L"Zostaje w świecie" };
+
+// Long lines: one row, or broken into rows under each other (narrow / wide rows).
+#define WRAP_COUNT 3
+static const wchar_t *WRAP_EN[WRAP_COUNT] = { L"One line", L"Rows, narrow", L"Rows, wide" };
+static const wchar_t *WRAP_PL[WRAP_COUNT] = { L"Jedna linijka", L"Wiersze, wąskie", L"Wiersze, szerokie" };
+// Particles rising around the text.
+#define PARTS_COUNT 9
+static const wchar_t *PARTS_EN[PARTS_COUNT] = { L"Off", L"Notes", L"Stars", L"Notes and stars", L"Hearts",
+    L"Sparkles", L"Confetti", L"Snow", L"Everything" };
+static const wchar_t *PARTS_PL[PARTS_COUNT] = { L"Wyłączone", L"Nutki", L"Gwiazdki", L"Nutki i gwiazdki", L"Serduszka",
+    L"Iskierki", L"Konfetti", L"Śnieg", L"Wszystko" };
 
 // Ready-made looks: style, palette, next line, background, background opacity, brightness.
 // Placement, timing and the widget stay as they are. 0 = own settings.
@@ -180,7 +215,7 @@ static struct {
     int skyElevation, skySize, skyBrightness, screenY, screenSize;
     int worldDistance, worldHeight, worldSize, worldWalls;   // height in 0.1 blocks
     int nextLine, background, bgOpacity, widget, widgetCorner, widgetSize, widgetCover;
-    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetStyle, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep;
+    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetStyle, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep, wrap, particles, worldOld;
     wchar_t font[64];
 } S;
 static wchar_t g_ini[MAX_PATH];
@@ -237,6 +272,9 @@ static void settings_save(void)
     ini_put(L"WorldFollowSpeed", S.worldFollowSpeed);
     ini_put(L"WorldFloat", S.worldFloat);
     ini_put(L"WorldKeepInView", S.worldKeep);
+    ini_put(L"LineWrap", S.wrap);
+    ini_put(L"Particles", S.particles);
+    ini_put(L"WorldOldLineMs", S.worldOld);
     ini_put(L"MenuKey", S.menuKey);
     ini_put(L"ToggleKey", S.toggleKey);
     ini_put(L"EarlierKey", S.earlierKey);
@@ -245,14 +283,46 @@ static void settings_save(void)
     ini_put(L"Version", SETTINGS_VERSION);
 }
 
+// Lexend / Noto Sans come with the game (Client/Data/Shared/UI/Fonts): used from there, private
+// to this process, never copied.
+static void fonts_load(void)
+{
+#ifdef _WIN32
+#define SL_FONT_DIR L"Data\\Shared\\UI\\Fonts\\"
+#else
+#define SL_FONT_DIR L"Data/Shared/UI/Fonts/"
+#endif
+    static const wchar_t *files[2] = { SL_FONT_DIR L"Lexend-Bold.ttf", SL_FONT_DIR L"NotoSans-Bold.ttf" };
+    int ok = 0;
+    for (int i = 0; i < 2; i++) {
+        wchar_t path[MAX_PATH];
+        sl_path(path, files[i]);
+        ok += AddFontResourceExW(path, FR_PRIVATE, 0) > 0;
+    }
+    sl_log("game fonts loaded: %d of 2", ok);
+}
+
 static void settings_load(void)
 {
+#ifdef _WIN32
     wchar_t dir[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
     if (!n || n >= MAX_PATH - 40) wcscpy(dir, L".");
     _snwprintf(g_ini, MAX_PATH, L"%ls\\SkyLyrics", dir);
     CreateDirectoryW(g_ini, NULL);
     wcsncat(g_ini, L"\\settings.ini", MAX_PATH - wcslen(g_ini) - 1);
+#else
+    // ~/.config/skylyrics/settings.ini (XDG_CONFIG_HOME when set)
+    const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+    char dir[MAX_PATH];
+    if (xdg && xdg[0]) snprintf(dir, sizeof dir, "%s/skylyrics", xdg);
+    else snprintf(dir, sizeof dir, "%s/.config/skylyrics", home ? home : ".");
+    char *cut = strrchr(dir, '/');
+    if (cut) { *cut = 0; mkdir(dir, 0755); *cut = '/'; }
+    mkdir(dir, 0755);
+    strncat(dir, "/settings.ini", sizeof dir - strlen(dir) - 1);
+    MultiByteToWideChar(CP_UTF8, 0, dir, -1, g_ini, MAX_PATH);
+#endif
 
     int version = ini_int(L"Version", 1, 0, 1000);
     wchar_t mode[16];
@@ -284,6 +354,9 @@ static void settings_load(void)
     S.worldFollowSpeed = ini_int(L"WorldFollowSpeed", 30, 1, 100);
     S.worldFloat = ini_int(L"WorldFloat", 1, 0, 1);
     S.worldKeep = ini_int(L"WorldKeepInView", 1, 0, 1);
+    S.wrap = ini_int(L"LineWrap", 1, 0, WRAP_COUNT - 1);
+    S.particles = ini_int(L"Particles", 3, 0, PARTS_COUNT - 1);
+    S.worldOld = ini_int(L"WorldOldLineMs", 1000, 0, 10000);
     S.background = ini_int(L"Background", 0, 0, 1);
     S.bgOpacity = ini_int(L"BackgroundOpacity", 45, 10, 90);
     S.widget = ini_int(L"Widget", 1, 0, 1);
@@ -293,16 +366,17 @@ static void settings_load(void)
     S.caps = ini_int(L"Capitals", 0, 0, 1);
     S.widgetProgress = ini_int(L"WidgetProgress", 1, 0, 1);
     // Font: a name from FONTS (older versions wrote "Segoe UI Semibold" = Segoe UI, semibold).
+    GetPrivateProfileStringW(L"SkyLyrics", L"Font", L"Segoe UI Semibold", S.font, 64, g_ini);
     S.fontId = 0;
-    for (int i = 0; i < FONT_COUNT; i++) if (!_wcsicmp(S.font, FONTS[i])) S.fontId = i;           // share of the free space, 1000 = right / bottom edge
-    S.widgetY = ini_int(L"WidgetY", 0, 0, 1000);
+    for (int i = 0; i < FONT_COUNT; i++) if (!_wcsicmp(S.font, FONTS[i])) S.fontId = i;
+    S.widgetY = ini_int(L"WidgetY", 0, 0, 1000);   // share of the free space, 1000 = right / bottom edge
     S.widgetSize = ini_int(L"WidgetSize", 100, 50, 200);
     S.widgetCover = ini_int(L"WidgetCover", 1, 0, 1);
     S.widgetStyle = ini_int(L"WidgetStyle", 0, 0, WSTYLE_COUNT - 1);
     S.lobby = ini_int(L"MenuLyrics", 0, 0, 1);
     S.lobbyLook = ini_int(L"MenuLyricsLook", 0, 0, LOBBY_COUNT - 1);
-    GetPrivateProfileStringW(L"SkyLyrics", L"Font", L"Segoe UI Semibold", S.font, 64, g_ini);
     settings_save();   // writes missing keys and the v2 migration
+    fonts_load();
     sl_log("settings: %ls (mode %ls, style %d, palette %d)", g_ini, MODE_IDS[S.mode], S.style, S.palette);
 }
 
@@ -372,6 +446,9 @@ typedef char GLchar;
     X(void, glAttachShader, (GLuint, GLuint)) \
     X(GLint, glGetUniformLocation, (GLuint, const GLchar *)) \
     X(void, glProgramUniformMatrix4fv, (GLuint, GLint, GLsizei, GLboolean, const GLfloat *)) \
+    X(void, glProgramUniform3fv, (GLuint, GLint, GLsizei, const GLfloat *)) \
+    X(void, glProgramUniform3f, (GLuint, GLint, GLfloat, GLfloat, GLfloat)) \
+    X(void, glUniform3fv, (GLint, GLsizei, const GLfloat *)) \
     X(void, glUseProgram, (GLuint)) \
     X(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *)) \
     X(void, glDrawArrays, (GLenum, GLint, GLsizei)) \
@@ -426,6 +503,9 @@ static GLuint g_skyShaders[8];
 static int g_nSkyShaders;
 static GLuint g_skyProg;
 static GLint g_skyMvpLoc = -1;
+static GLint g_skyCamLoc = -1;   // the sky's uCameraPosition: the eye in world blocks
+static float g_camW[3];
+static bool g_haveCamW;
 static GLuint g_curProg;
 static float g_mvp[16];
 static bool g_haveMvp;
@@ -464,6 +544,7 @@ static void APIENTRY hk_glAttachShader(GLuint prog, GLuint sh)
     if (is_sky_shader(sh) && g_skyProg != prog) {
         g_skyProg = prog;
         g_skyMvpLoc = -1;
+        g_skyCamLoc = -1;
         g_haveMvp = false;
         sl_log("sky program found: %u", prog);
     }
@@ -477,7 +558,43 @@ static GLint APIENTRY hk_glGetUniformLocation(GLuint prog, const GLchar *name)
         g_skyMvpLoc = loc;
         sl_log("sky uMVPMatrix location: %d", loc);
     }
+    if (prog && prog == g_skyProg && name && !strcmp(name, "uCameraPosition")) {
+        g_skyCamLoc = loc;
+        sl_log("sky uCameraPosition location: %d", loc);
+    }
     return loc;
+}
+
+static void cam_seen(GLfloat x, GLfloat y, GLfloat z)
+{
+    static bool logged;
+    g_camW[0] = x; g_camW[1] = y; g_camW[2] = z;
+    if (!logged) { logged = true; sl_log("camera position: %.1f %.1f %.1f", x, y, z); }
+    g_haveCamW = true;
+}
+
+static void APIENTRY hk_glProgramUniform3fv(GLuint prog, GLint loc, GLsizei count, const GLfloat *v)
+{
+    if (prog == g_skyProg && loc >= 0 && loc == g_skyCamLoc && v && count >= 1) cam_seen(v[0], v[1], v[2]);
+    glProgramUniform3fv_(prog, loc, count, v);
+}
+
+static void APIENTRY hk_glProgramUniform3f(GLuint prog, GLint loc, GLfloat x, GLfloat y, GLfloat z)
+{
+    if (prog == g_skyProg && loc >= 0 && loc == g_skyCamLoc) cam_seen(x, y, z);
+    glProgramUniform3f_(prog, loc, x, y, z);
+}
+
+static void APIENTRY hk_glUniform3fv(GLint loc, GLsizei count, const GLfloat *v)
+{
+    if (g_curProg && g_curProg == g_skyProg && loc >= 0 && loc == g_skyCamLoc && v && count >= 1) cam_seen(v[0], v[1], v[2]);
+    glUniform3fv_(loc, count, v);
+}
+
+static void APIENTRY hk_glUniform3f(GLint loc, GLfloat x, GLfloat y, GLfloat z)
+{
+    if (g_curProg && g_curProg == g_skyProg && loc >= 0 && loc == g_skyCamLoc) cam_seen(x, y, z);
+    glUniform3f_(loc, x, y, z);
 }
 
 static void APIENTRY hk_glProgramUniformMatrix4fv(GLuint prog, GLint loc, GLsizei count, GLboolean tr, const GLfloat *v)
@@ -613,8 +730,13 @@ static const char *FS =
 
 // ---------------------------------------------------------------- renderer state
 #define TEX_W 2048
-#define TEX_H 128          // one line; the texture holds two: the line, then the next line
-#define TEX_ROWS (2 * TEX_H)
+#define TEX_H 448          // the line, up to 4 rows. Texture rows: line, next line, previous line, particles
+#define NEXT_H 160
+#define PREV_ROW (TEX_H + NEXT_H)
+#define PART_ROW (PREV_ROW + TEX_H)
+#define PART_CELL 128      // 8 glyph cells: notes, stars, heart, sparkle, confetti, snowflake
+#define PART_CELLS 8
+#define TEX_ROWS (PART_ROW + PART_CELL)
 #define PAD 14
 #define MENU_W 760
 #define MENU_PAD 24
@@ -787,15 +909,21 @@ static bool canvas_init(Canvas *c, int w, int h)
     return true;
 }
 
-static HFONT font(int px, int weight, const wchar_t *face)
+static HFONT font_q(int px, int weight, const wchar_t *face, int quality)
 {
     return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
-        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+        CLIP_DEFAULT_PRECIS, quality, DEFAULT_PITCH, face);
 }
+
+static HFONT font(int px, int weight, const wchar_t *face) { return font_q(px, weight, face, ANTIALIASED_QUALITY); }
 
 static Canvas g_textCanvas;
 static HFONT g_lyricFont;
-static unsigned char g_mask[TEX_W * TEX_H * 2];
+static unsigned char g_mask[TEX_W * TEX_H * 2], g_nmask[TEX_W * NEXT_H * 2];
+static int g_pixK = 1, g_org = PAD;   // pixel look: drawn g_pixK times smaller; g_org = text origin in those pixels
+static float g_rowsK = 1;             // text height / one row's height: sizes keep one row the same size
+static HFONT g_fitFont;               // smaller lyric font for a line too long for one canvas row
+static bool g_prevOk, g_ancOk;        // "Stays in the world": previous line kept / anchor placed
 static unsigned short g_blurA[TEX_W * TEX_H], g_blurB[TEX_W * TEX_H];
 
 // Box blur of one row / column (radius R, running sum), src -> dst, n samples, stride st.
@@ -823,24 +951,84 @@ static int g_shownIdx = -2;   // -2 = toast / nothing, -3 = menu preview
 static unsigned g_shownSerial;
 
 // Draws one line into the text canvas; returns false when there is nothing to draw.
-static bool draw_line(const wchar_t *text, int *pw, int *ph)
+// Long lines (wrap on, line styles: word styles need one row) are broken at spaces into up to 4
+// rows of about the same width, centred under each other. *rowsK = text height / one row's height.
+static bool draw_line(const wchar_t *text, bool wrap, int *pw, int *ph, float *rowsK)
 {
     if (!text || !text[0] || !g_ready || !canvas_init(&g_textCanvas, TEX_W, TEX_H)) return false;
     Canvas *c = &g_textCanvas;
-    if (!g_lyricFont) {
-        g_lyricFont = font(78, WEIGHTS[S.fontWeight], FONTS[S.fontId]);
+    bool pixel = S.fontId == FONT_PIXEL;
+    int P = pixel ? PIXK : 1;
+    if (!g_lyricFont)
+        g_lyricFont = pixel ? font_q(78 / PIXK, WEIGHTS[S.fontWeight], L"Lexend", NONANTIALIASED_QUALITY)
+                            : font(78, WEIGHTS[S.fontWeight], FONTS[S.fontId]);
+    SelectObject(c->dc, g_lyricFont);   // the particle atlas may have used the canvas
+    SetTextColor(c->dc, RGB(255, 255, 255));
+    g_pixK = P;
+    g_org = pixel ? 2 : PAD;
+    int org = g_org, len = (int)wcslen(text);
+    SIZE full = { 0, 0 };
+    GetTextExtentPoint32W(c->dc, text, len, &full);
+    int lineH = full.cy > 0 ? full.cy : 1;
+    int avail = TEX_W / P - 2 * org;
+    if (full.cx > avail && (!wrap || S.style >= WORD_FIRST)) {
+        // no rows here (next line, word styles): smaller letters instead of a cut-off "..." line
         SelectObject(c->dc, g_lyricFont);
-        SetTextColor(c->dc, RGB(255, 255, 255));
+        if (g_fitFont) DeleteObject(g_fitFont);
+        int px = (int)((pixel ? 78 / PIXK : 78) * (float)avail / full.cx * 0.97f);
+        if (px < 6) px = 6;
+        g_fitFont = pixel ? font_q(px, WEIGHTS[S.fontWeight], L"Lexend", NONANTIALIASED_QUALITY)
+                          : font(px, WEIGHTS[S.fontWeight], FONTS[S.fontId]);
+        SelectObject(c->dc, g_fitFont);
+        GetTextExtentPoint32W(c->dc, text, len, &full);
+        lineH = full.cy > 0 ? full.cy : 1;
     }
-    RECT calc = { 0, 0, TEX_W - 2 * PAD, TEX_H };
-    DrawTextW(c->dc, text, -1, &calc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-    int w = clampi(calc.right + 2 * PAD, 1, TEX_W), h = clampi(calc.bottom + 2 * PAD, 1, TEX_H);
-    memset(c->bits, 0, (size_t)TEX_W * TEX_H * 4);
-    RECT r = { PAD, PAD, w - PAD, h - PAD };
-    DrawTextW(c->dc, text, -1, &r, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    // rows: when Long lines asks for them, and always when the line does not fit in one row
+    int rs[4] = { 0 }, re[4] = { len }, n = 1, maxW = S.wrap ? (S.wrap == 2 ? 1150 : 760) / P : avail;
+    if (wrap && S.style < WORD_FIRST && full.cx > maxW) {
+        int want = (full.cx + maxW - 1) / maxW;
+        if (want > 4) want = 4;
+        if (!S.wrap && want < 2) want = 2;
+        float target = (float)full.cx / want;
+        n = 0;
+        for (int i = 0; i < len && n < want;) {
+            while (i < len && text[i] == L' ') i++;
+            if (i >= len) break;
+            int start = i, best = -1;
+            for (int j = i + 1; j <= len && n < want - 1; j++) {   // last row takes the rest
+                if (j < len && text[j] != L' ') continue;
+                SIZE e = { 0, 0 };
+                GetTextExtentPoint32W(c->dc, text + start, j - start, &e);
+                if (best > start && e.cx > target * 1.08f) break;
+                best = j;
+                if (e.cx >= target * 0.92f) break;
+            }
+            int end = best > start ? best : len;
+            rs[n] = start; re[n] = end; n++;
+            i = end;
+        }
+        if (n == 0) { n = 1; rs[0] = 0; re[0] = len; }
+    }
+    int rowW = 0;
+    for (int k = 0; k < n; k++) {
+        SIZE e = { 0, 0 };
+        GetTextExtentPoint32W(c->dc, text + rs[k], re[k] - rs[k], &e);
+        if (e.cx > rowW) rowW = e.cx;
+    }
+    int w = clampi(rowW + 2 * org, 1, TEX_W / P), h = clampi(n * lineH + 2 * org, 1, TEX_H / P);
+    memset(c->bits, 0, (size_t)TEX_W * h * P * 4);
+    for (int k = 0; k < n; k++) {
+        RECT r = { org, org + k * lineH, w - org, org + (k + 1) * lineH };
+        DrawTextW(c->dc, text + rs[k], re[k] - rs[k], &r, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
     GdiFlush();
-    *pw = w;
-    *ph = h;
+    if (P > 1)   // blow the small text up into blocks, in place: back to front, sources are read first
+        for (int y = h * P - 1; y >= 0; y--)
+            for (int x = w * P - 1; x >= 0; x--)
+                c->bits[(y * TEX_W + x) * 4 + 2] = c->bits[((y / P) * TEX_W + x / P) * 4 + 2];
+    *pw = w * P;
+    *ph = h * P;
+    if (rowsK) *rowsK = (float)(n * lineH + 2 * org) / (float)(lineH + 2 * org);
     return true;
 }
 
@@ -849,20 +1037,52 @@ static void upload_next(const wchar_t *text)
 {
     int w, h;
     g_nextW = 0;
-    if (!draw_line(text, &w, &h)) return;
+    if (!draw_line(text, false, &w, &h, NULL)) return;
+    if (h > NEXT_H) h = NEXT_H;
     const unsigned char *bits = g_textCanvas.bits;
     for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) { g_mask[(y * w + x) * 2] = bits[(y * TEX_W + x) * 4 + 2]; g_mask[(y * w + x) * 2 + 1] = 0; }
-    upload_at(g_tex, TEX_H, w, h, GL_RG, g_mask);
+        for (int x = 0; x < w; x++) { g_nmask[(y * w + x) * 2] = bits[(y * TEX_W + x) * 4 + 2]; g_nmask[(y * w + x) * 2 + 1] = 0; }
+    upload_at(g_tex, TEX_H, w, h, GL_RG, g_nmask);
     g_nextW = w;
     g_nextH = h;
+}
+
+// Note and star glyphs for the particles, drawn once into their texture rows.
+static void particles_atlas(void)
+{
+    static bool done;
+    if (done || !g_ready || !canvas_init(&g_textCanvas, TEX_W, TEX_H)) return;
+    done = true;
+    Canvas *c = &g_textCanvas;
+    HFONT f = font(96, FW_BOLD, L"Segoe UI Symbol");
+    SelectObject(c->dc, f);
+    SetTextColor(c->dc, RGB(255, 255, 255));
+    memset(c->bits, 0, (size_t)TEX_W * PART_CELL * 4);
+    // two notes, two stars, heart, sparkle, confetti square, snowflake
+    static const wchar_t *glyphs[PART_CELLS] = { L"\x266A", L"\x266B", L"\x2605", L"\x2726", L"\x2665", L"\x2727",
+        L"\x25A0", L"\x2744" };
+    for (int i = 0; i < PART_CELLS; i++) {
+        RECT r = { i * PART_CELL, 0, (i + 1) * PART_CELL, PART_CELL };
+        DrawTextW(c->dc, glyphs[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    GdiFlush();
+    for (int y = 0; y < PART_CELL; y++)
+        for (int x = 0; x < PART_CELLS * PART_CELL; x++) {
+            unsigned char v = c->bits[(y * TEX_W + x) * 4 + 2];
+            g_nmask[(y * PART_CELLS * PART_CELL + x) * 2] = v;
+            g_nmask[(y * PART_CELLS * PART_CELL + x) * 2 + 1] = v / 2;
+        }
+    upload_at(g_tex, PART_ROW, PART_CELLS * PART_CELL, PART_CELL, GL_RG, g_nmask);
+    if (g_lyricFont) SelectObject(c->dc, g_lyricFont);
+    DeleteObject(f);
 }
 
 static void upload_text(const wchar_t *text)
 {
     int w, h;
     g_textW = 0;
-    if (!draw_line(text, &w, &h)) return;
+    particles_atlas();
+    if (!draw_line(text, true, &w, &h, &g_rowsK)) return;
     Canvas *c = &g_textCanvas;
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) g_blurA[y * w + x] = c->bits[(y * TEX_W + x) * 4 + 2];
@@ -886,8 +1106,9 @@ static void upload_text(const wchar_t *text)
         SIZE a = { 0, 0 }, b = { 0, 0 };
         if (i) GetTextExtentPoint32W(c->dc, text, i, &a);
         GetTextExtentPoint32W(c->dc, text, j, &b);
-        if (PAD + b.cx > w - PAD) break;   // cut off by the ellipsis
-        g_w[g_nw++] = (Word){ (float)(PAD + a.cx), (float)(PAD + b.cx), 0, (float)(j - i) };
+        int o = g_org * g_pixK;   // the canvas still has the (small, for pixel) lyric font
+        if (o + b.cx * g_pixK > w - o) break;   // cut off by the ellipsis
+        g_w[g_nw++] = (Word){ (float)(o + a.cx * g_pixK), (float)(o + b.cx * g_pixK), 0, (float)(j - i) };
         i = j;
     }
 }
@@ -930,6 +1151,12 @@ static const Row ROWS[] = {
       L"How bold the lyrics are.", L"Jak gruby (pogrubiony) jest tekst piosenki." },
     { 1, K_TOGGLE, L"Capitals", L"Wielkie litery", &S.caps, 0, 1, 1, NULL, NULL,
       L"Writes the lyrics in CAPITAL LETTERS.", L"Pisze tekst WIELKIMI LITERAMI." },
+    { 1, K_CHOICE, L"Long lines", L"Długie linijki", &S.wrap, 0, WRAP_COUNT - 1, 1, NULL, NULL,
+      L"Rows under each other for long lines. Word styles keep one row, smaller.",
+      L"Wiersze jeden pod drugim dla długich linijek. Style słów: jeden wiersz, mniejszy." },
+    { 1, K_CHOICE, L"Particles", L"Cząsteczki", &S.particles, 0, PARTS_COUNT - 1, 1, NULL, NULL,
+      L"Little notes and stars float up around the text.",
+      L"Małe nutki i gwiazdki unoszą się wokół tekstu." },
     { 1, K_TOGGLE, L"Next line below", L"Następna linijka pod spodem", &S.nextLine, 0, 1, 1, NULL, NULL,
       L"Shows the upcoming line, smaller, under the current one.", L"Pokazuje kolejną linijkę, mniejszą, pod obecną." },
     { 1, K_TOGGLE, L"Background behind the text", L"Tło za tekstem", &S.background, 0, 1, 1, NULL, NULL,
@@ -950,13 +1177,17 @@ static const Row ROWS[] = {
     { 3, K_SLIDER, L"Side angle", L"Kąt z boku", &S.worldSpread, 10, 80, 5, L"°", L"°",
       L"How far to the side the lines appear.", L"Jak daleko z boku pojawiają się linijki." },
     { 3, K_CHOICE, L"Following", L"Podążanie", &S.worldFollow, 0, FOLLOW_COUNT - 1, 1, NULL, NULL,
-      L"How the text follows when you turn around.", L"Jak tekst podąża, gdy się obracasz." },
+      L"How the text follows you. Stays in the world: each line stays where it appeared.",
+      L"Jak tekst za tobą podąża. Zostaje w świecie: linijka zostaje tam, gdzie się pojawiła." },
+    { 3, K_SLIDER, L"Old line stays", L"Stara linijka znika po", &S.worldOld, 0, 10000, 250, L" s", L" s",
+      L"Stays in the world: how long the line before stays, then it fades (0 = at once).",
+      L"Zostaje w świecie: jak długo zostaje poprzednia linijka, potem znika (0 = od razu)." },
     { 3, K_SLIDER, L"Following speed", L"Szybkość podążania", &S.worldFollowSpeed, 1, 100, 1, L"%", L"%",
       L"How quickly the text catches up in \"Glides after you\".",
       L"Jak szybko tekst cię dogania w trybie „Płynie za tobą”." },
     { 3, K_TOGGLE, L"Keep in view", L"Trzymaj w polu widzenia", &S.worldKeep, 0, 1, 1, NULL, NULL,
-      L"Never lets the text drift far from where you look.",
-      L"Nie pozwala, by tekst uciekł daleko od miejsca, w które patrzysz." },
+      L"Never lets the text drift far from where you look (not in Stays in the world).",
+      L"Nie pozwala, by tekst uciekł daleko od wzroku (nie w trybie Zostaje w świecie)." },
     { 3, K_TOGGLE, L"Gentle floating", L"Delikatne unoszenie", &S.worldFloat, 0, 1, 1, NULL, NULL,
       L"The text bobs gently up and down.", L"Tekst lekko unosi się i opada." },
     { 3, K_SLIDER, L"Distance", L"Odległość", &S.worldDistance, 2, 30, 1, L" blocks", L" bl.",
@@ -1047,9 +1278,12 @@ static void row_value(const Row *r, wchar_t *out, int cap)
     else if (r->v == &S.widgetStyle) _snwprintf(out, cap, L"%ls", TR(WSTYLE_EN, WSTYLE_PL)[v]);
     else if (r->v == &S.worldPlace) _snwprintf(out, cap, L"%ls", TR(PLACE_EN, PLACE_PL)[v]);
     else if (r->v == &S.worldFollow) _snwprintf(out, cap, L"%ls", TR(FOLLOW_EN, FOLLOW_PL)[v]);
+    else if (r->v == &S.wrap) _snwprintf(out, cap, L"%ls", TR(WRAP_EN, WRAP_PL)[v]);
+    else if (r->v == &S.particles) _snwprintf(out, cap, L"%ls", TR(PARTS_EN, PARTS_PL)[v]);
     else if (r->v == &S.preset) _snwprintf(out, cap, L"%ls", TR(PRESET_EN, PRESET_PL)[v]);
     else if (r->kind == K_TOGGLE) _snwprintf(out, cap, L"%ls", v ? TR(L"On", L"Wł.") : TR(L"Off", L"Wył."));
     else if (r->v == &S.worldHeight) _snwprintf(out, cap, L"%+.1f%ls", v / 10.0, TR(r->unitEn, r->unitPl));
+    else if (r->v == &S.worldOld) _snwprintf(out, cap, L"%d%ls%02d s", v / 1000, TR(L".", L","), (v % 1000) / 10);
     else if (r->v == &S.offsetMs) _snwprintf(out, cap, L"%+d%ls", v, TR(r->unitEn, r->unitPl));
     else _snwprintf(out, cap, L"%d%ls", v, TR(r->unitEn, r->unitPl));
     out[cap - 1] = 0;
@@ -1075,9 +1309,15 @@ static void row_changed(const Row *r)
         S.style = p[0]; S.palette = p[1]; S.nextLine = p[2]; S.background = p[3]; S.bgOpacity = p[4]; S.skyBrightness = p[5];
         S.fontId = p[6]; S.fontWeight = p[7]; S.caps = p[8];
         font_reset();
-    } else if (r->tab == 1) {
+    } else if (r->v == &S.worldFollow || r->v == &S.worldDistance || r->v == &S.worldHeight ||
+               r->v == &S.worldPlace || r->v == &S.worldSpread) {
+        g_ancOk = false;   // "Stays in the world": placed again where you look now
+        if (r->v == &S.worldFollow) g_prevOk = false;
+    } else if (r->v == &S.wrap) {
+        g_shownIdx = -2;   // draw the line again
+    } else if (r->tab == 1 && r->v != &S.particles) {
         S.preset = 0;
-        if (r->v == &S.fontId || r->v == &S.fontWeight || r->v == &S.caps) font_reset();
+        if (r->v == &S.fontId || r->v == &S.fontWeight || r->v == &S.caps || r->v == &S.style) font_reset();
     }
 }
 
@@ -1334,8 +1574,11 @@ static void menu_render(float s)
     else {
         wchar_t keyName[32] = L"Insert", help[200];
         if (S.menuKey != VK_INSERT) {
+#ifdef _WIN32
             UINT scan = MapVirtualKeyW(S.menuKey, MAPVK_VK_TO_VSC);
-            if (!GetKeyNameTextW((LONG)(scan << 16), keyName, 32)) _snwprintf(keyName, 32, L"%d", S.menuKey);
+            if (!GetKeyNameTextW((LONG)(scan << 16), keyName, 32))
+#endif
+                _snwprintf(keyName, 32, L"%d", S.menuKey);
         }
         _snwprintf(help, 200, TR(L"Mouse or ↑↓ ←→   ·   type to search   ·   %ls / Esc close",
                                  L"Mysz albo ↑↓ ←→   ·   pisz, aby szukać   ·   %ls / Esc zamyka"), keyName);
@@ -1520,6 +1763,7 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
         float cx = line ? 8 : 12, rad = line ? 10 : 14;
         int px0 = (int)(cx * ws), py0 = (int)(cy * ws), pw = (int)(cs * ws + 0.5f);
         FillRect(dc, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
+#ifdef _WIN32
         HBITMAP bmp = art[0] ? (HBITMAP)LoadImageW(NULL, art, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION) : NULL;
         if (bmp) {
             BITMAP bi;
@@ -1532,7 +1776,11 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
             SelectObject(m, old);
             DeleteDC(m);
             DeleteObject(bmp);
-        } else {
+        } else
+#else
+        (void)art;   // no covers on Linux yet: the note placeholder
+#endif
+        {
             RECT r = { px0, py0, px0 + pw, py0 + pw };
             HBRUSH br = CreateSolidBrush(RGB(58, 43, 29));
             FillRect(dc, &r, br);
@@ -1627,6 +1875,9 @@ static void album_update(const wchar_t *art)
 {
     float def[6] = { 1, 1, 1, 0.70f, 0.82f, 1 };
     memcpy(g_album, def, sizeof def);
+#ifndef _WIN32
+    (void)art;   // no covers on Linux yet
+#else
     HBITMAP bmp = art[0] ? (HBITMAP)LoadImageW(NULL, art, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION) : NULL;
     if (!bmp) return;
     DIBSECTION ds;
@@ -1656,6 +1907,7 @@ static void album_update(const wchar_t *art)
         }
     }
     DeleteObject(bmp);
+#endif
 }
 
 static const float *pal_now(void) { return S.palette == PAL_ALBUM ? g_album : PALETTES[S.palette]; }
@@ -1836,6 +2088,41 @@ static void float_layout(unsigned seed, float ny, float nw, float nh)
     }
 }
 
+// Stack: the words built into a block of short rows, centred; short words small, long ones big.
+// In H (line half heights), once per line. The block's bottom sits at the line's bottom edge.
+static float g_kx[MAX_WORDS], g_ky[MAX_WORDS], g_ks[MAX_WORDS];
+static unsigned g_kKey = ~0u;
+
+static void stack_layout(unsigned seed)
+{
+    unsigned key = seed ^ (unsigned)g_nw * 2654435761u ^ (unsigned)g_textW * 40503u;
+    if (key == g_kKey) return;
+    g_kKey = key;
+    const float u = 2.0f / g_textH, maxRow = 7.0f, gap = 0.45f, rowGap = 0.2f;
+    float wi[MAX_WORDS], rowW[MAX_WORDS], rowH[MAX_WORDS];
+    int row[MAX_WORDS], nRows = 0;
+    for (int i = 0; i < g_nw; i++) {
+        g_ks[i] = g_w[i].len <= 3 ? 0.55f : g_w[i].len >= 7 ? 1.15f : 1.0f;
+        wi[i] = (g_w[i].x1 - g_w[i].x0) * u * g_ks[i];
+        if (!nRows || rowW[nRows - 1] + gap + wi[i] > maxRow) { rowW[nRows] = -gap; rowH[nRows] = 0; nRows++; }
+        row[i] = nRows - 1;
+        rowW[nRows - 1] += gap + wi[i];
+        if (2 * g_ks[i] > rowH[nRows - 1]) rowH[nRows - 1] = 2 * g_ks[i];
+    }
+    float T = -rowGap;
+    for (int r = 0; r < nRows; r++) T += rowH[r] + rowGap;
+    float top = T - 1, x = 0;   // bottom of the block = -1 (the line's bottom edge)
+    for (int i = 0; i < g_nw; i++) {
+        if (i == 0 || row[i] != row[i - 1]) {
+            if (i) top -= rowH[row[i - 1]] + rowGap;
+            x = -rowW[row[i]] / 2;
+        }
+        g_kx[i] = x + wi[i] / 2;
+        g_ky[i] = top - rowH[row[i]] / 2;
+        x += wi[i] + gap;
+    }
+}
+
 // ny / nw / nh: next line centre and half sizes in line heights, nw = 0 when it is not shown.
 static void draw_words(const Basis *b, float ny, float nw, float nh)
 {
@@ -1844,6 +2131,7 @@ static void draw_words(const Basis *b, float ny, float nw, float nh)
     unsigned seed = g_shownSerial * 7919u + (unsigned)(g_shownIdx + 3) * 104729u;
     int cur = -1, st = S.style - WORD_FIRST;
     if (st == 0) float_layout(seed, ny, nw, nh);
+    if (st == 8) stack_layout(seed);
     for (int i = 0; i < g_nw; i++) if (since >= g_w[i].at) cur = i;
     glUniform2f_(u_expand, 1.25f, 1.35f);
     float theta = t * 0.15f, prevHalf = 0;   // spiral
@@ -1896,6 +2184,36 @@ static void draw_words(const Basis *b, float ny, float nw, float nh)
             alpha *= pop;
             scale = 1.3f - 0.3f * pop;
             break; }
+        case 8:   // stack: a block of short rows; words not sung yet wait faintly, a sung one pops
+            dx = g_kx[i] * H;
+            dy = g_ky[i] * H;
+            alpha = age < 0 ? 0.3f : 1;
+            scale = g_ks[i] * (age < 0 ? 1 : 1.15f - 0.15f * pop) * (state == 1 ? 1.06f : 1.0f);
+            break;
+        case 9: { // shaking: every word trembles, the one being sung the most
+            unsigned tick = (unsigned)(t * 20);
+            float amp = (state == 1 ? 0.14f : 0.05f) * H;
+            alpha = 1;
+            dx = lx + (hash01(seed + i * 7u + tick * 131u) * 2 - 1) * amp;
+            dy = (hash01(seed + i * 7u + tick * 131u + 1) * 2 - 1) * amp;
+            ang = (hash01(seed + i * 7u + tick * 131u + 2) * 2 - 1) * (state == 1 ? 0.08f : 0.03f);
+            if (state == 1) scale = 1.12f;
+            break; }
+        case 10:  // wavy: a wave runs along the line
+            alpha = 1;
+            dy = sinf(t * 3.2f - lx / H * 0.7f) * 0.3f * H;
+            if (state == 1) scale = 1.1f;
+            break;
+        case 11:  // zoom in: each word flies in big from the front and settles
+            alpha *= clamp01(age / 250.0f);
+            scale = 1.0f + 1.6f * (1 - ease_out(age / 380.0f));
+            break;
+        case 12: { // swinging: words rock like hanging signs
+            float sw = sinf(t * 2.4f + i * 0.9f);
+            alpha *= pop;
+            ang = sw * 0.22f;
+            dy = -fabsf(sw) * 0.1f * H;
+            break; }
         default:  // one word: only the word being sung, big, the previous one fades out
             dx = 0;
             scale = 2.0f * (0.8f + 0.2f * pop);
@@ -1912,6 +2230,171 @@ static void draw_words(const Basis *b, float ny, float nw, float nh)
 }
 
 #define NEXT_SCALE 0.6f   // next line height relative to the line
+
+// Particles: notes / stars rising from the top of the text. x, y in row half heights (y from the top edge).
+typedef struct { float x, y, vx, vy, g, age, life, rot, vr, size, hue; int glyph; } Part;
+#define PART_MAX 64
+enum { PG_NOTE, PG_NOTE2, PG_STAR, PG_STAR2, PG_HEART, PG_SPARK, PG_CONFETTI, PG_SNOW };
+static Part g_parts[PART_MAX];
+static int g_nparts, g_partWord = -1;
+static double g_partNext;
+
+static float rnd01(void) { g_rng = g_rng * 1664525u + 1013904223u; return (float)(g_rng >> 8) / 16777216.0f; }
+
+static int part_glyph(void)
+{
+    static const int mix[6] = { PG_NOTE, PG_NOTE2, PG_STAR, PG_HEART, PG_SPARK, PG_CONFETTI };
+    int pick = rnd01() < 0.5f ? 0 : 1;
+    switch (S.particles) {
+    case 1: return PG_NOTE + pick;
+    case 2: return PG_STAR + pick;
+    case 3: return (int)(rnd01() * 3.999f);
+    case 4: return PG_HEART;
+    case 5: return PG_SPARK;
+    case 6: return PG_CONFETTI;
+    case 7: return PG_SNOW;
+    default: return mix[(int)(rnd01() * 5.999f)];
+    }
+}
+
+static void part_spawn(float x, float y)
+{
+    if (!S.particles || g_nparts >= PART_MAX) return;
+    Part *q = &g_parts[g_nparts++];
+    q->glyph = part_glyph();
+    q->x = x; q->y = y;
+    q->vx = (rnd01() * 2 - 1) * 0.35f;
+    q->vy = 0.45f + rnd01() * 0.5f;
+    q->g = 0;
+    q->age = 0;
+    q->life = 1.6f + rnd01() * 1.0f;
+    q->rot = (rnd01() * 2 - 1) * 0.4f;
+    q->vr = (rnd01() * 2 - 1) * 0.8f;
+    q->size = 0.32f + rnd01() * 0.22f;
+    q->hue = rnd01();
+    switch (q->glyph) {
+    case PG_SPARK:      // twinkles in place over the text
+        q->vx *= 0.15f; q->vy = 0.05f; q->vr *= 0.3f;
+        q->y -= rnd01() * 2.2f * g_rowsK;
+        q->life = 0.9f + rnd01() * 0.7f;
+        break;
+    case PG_CONFETTI:   // shot up, spins, falls back
+        q->vx *= 2.4f; q->vy = 1.4f + rnd01() * 0.8f; q->g = 2.8f;
+        q->vr = (rnd01() * 2 - 1) * 7.0f;
+        q->size = 0.15f + rnd01() * 0.1f;
+        q->life = 1.4f + rnd01() * 0.7f;
+        break;
+    case PG_SNOW:       // drifts down from above
+        q->y += 1.2f + rnd01() * 1.2f; q->vy = -(0.25f + rnd01() * 0.25f); q->vx *= 0.5f;
+        q->size = 0.2f + rnd01() * 0.15f;
+        q->life = 2.6f + rnd01() * 1.2f;
+        break;
+    }
+}
+
+// Per frame, at most PART_MAX small structs: ages and moves them, spawns a few while a line shows.
+static void particles_update(float dt, double now, bool lineShown, bool newLine)
+{
+    for (int i = 0; i < g_nparts;) {
+        Part *q = &g_parts[i];
+        q->age += dt;
+        q->vy -= q->g * dt;
+        if (q->glyph == PG_SNOW) q->x += sinf(q->age * 2.0f + q->hue * 6.28f) * 0.15f * dt;
+        q->x += q->vx * dt; q->y += q->vy * dt; q->rot += q->vr * dt;
+        if (q->age >= q->life) g_parts[i] = g_parts[--g_nparts]; else i++;
+    }
+    if (!S.particles || !lineShown || !g_textH) return;
+    float A = (float)g_textW / g_textH * g_rowsK;   // half width in row half heights
+    int burst = S.particles == 6 ? 14 : S.particles == 8 ? 8 : 5;
+    if (newLine) for (int k = 0; k < burst; k++) part_spawn((rnd01() * 2 - 1) * A * 0.9f, rnd01() * 0.3f);
+    if (now >= g_partNext) {
+        part_spawn((rnd01() * 2 - 1) * A * 0.95f, rnd01() * 0.2f);
+        g_partNext = now + (S.particles == 5 ? 120 + rnd01() * 140 : S.particles == 7 ? 180 + rnd01() * 200 :
+                            300 + rnd01() * 350);
+    }
+    int cur = -1;   // a word starting to be sung sends one up from its place (one row only)
+    for (int i = 0; i < g_nw; i++) if (g_since >= g_w[i].at) cur = i;
+    if (cur != g_partWord && cur >= 0 && g_rowsK <= 1.01f)
+        part_spawn(((g_w[cur].x0 + g_w[cur].x1) / 2 - g_textW / 2.0f) / (g_textH / 2.0f), 0.0f);
+    g_partWord = cur;
+}
+
+static void particles_draw(const Basis *b)
+{
+    if (!S.particles || !g_nparts) return;
+    const float *pal = pal_now();
+    float H = b->hh / g_rowsK;   // particles keep the size of one row
+    glUniform2f_(u_uvoff, 0.0f, (float)PART_ROW / TEX_ROWS);
+    glUniform2f_(u_uvmax, (float)PART_CELLS * PART_CELL / TEX_W, (float)PART_CELL / TEX_ROWS);
+    glUniform2f_(u_texel, 1.0f / (PART_CELLS * PART_CELL), 1.0f / PART_CELL);
+    glUniform2f_(u_expand, 1.0f, 1.0f);
+    glUniform1i_(u_style, 0);
+    for (int i = 0; i < g_nparts; i++) {
+        const Part *q = &g_parts[i];
+        float k = q->age / q->life, a = clamp01(q->age / 0.15f) * clamp01((1 - k) / 0.4f);
+        float ca = cosf(q->rot), sa = sinf(q->rot), c[3], r[3], u[3];
+        for (int j = 0; j < 3; j++) {
+            r[j] = b->r[j] * ca + b->u[j] * sa;
+            u[j] = b->u[j] * ca - b->r[j] * sa;
+            c[j] = b->c[j] + b->r[j] * q->x * H + b->u[j] * (b->hh + q->y * H);
+        }
+        float sz = q->size * H;
+        if (q->glyph == PG_SPARK) sz *= 0.35f + 0.65f * fabsf(sinf(q->age * 7.0f + q->hue * 6.28f));
+        put3(u_c, c, 1);
+        put3(u_r, r, sz);
+        put3(u_u, u, sz);
+        glUniform2f_(u_sub, q->glyph / (float)PART_CELLS, (q->glyph + 1) / (float)PART_CELLS);
+        switch (q->glyph) {
+        case PG_NOTE: case PG_NOTE2: case PG_HEART: glUniform3f_(u_colA, pal[3], pal[4], pal[5]); break;
+        case PG_CONFETTI: {   // its own rainbow colour
+            float h6 = q->hue * 6, f = h6 - floorf(h6), rgb[3];
+            int k = (int)h6 % 6;
+            float v1 = 1, v2 = 1 - f, v3 = f;
+            rgb[0] = k == 0 || k == 5 ? v1 : k == 1 ? v2 : k == 4 ? v3 : 0.15f;
+            rgb[1] = k == 1 || k == 2 ? v1 : k == 0 ? v3 : k == 3 ? v2 : 0.15f;
+            rgb[2] = k == 3 || k == 4 ? v1 : k == 2 ? v3 : k == 5 ? v2 : 0.15f;
+            glUniform3f_(u_colA, rgb[0], rgb[1], rgb[2]);
+            break; }
+        case PG_SNOW: glUniform3f_(u_colA, 0.9f, 0.95f, 1.0f); break;
+        default: glUniform3f_(u_colA, 0.6f + pal[0] * 0.4f, 0.6f + pal[1] * 0.4f, 0.6f + pal[2] * 0.4f);
+        }
+        glUniform1f_(u_glow, q->glyph == PG_STAR || q->glyph == PG_STAR2 || q->glyph == PG_SPARK ? 0.5f : 0.0f);
+        glUniform1f_(u_alpha, g_alpha * a * 0.9f);
+        quad();
+    }
+    text_uniforms();
+}
+
+// "Stays in the world": the line before keeps its spot and fades out there.
+static int g_prevW, g_prevH;
+static float g_curHH, g_prevHH, g_prevAnc[3], g_anc[3];
+static double g_prevStart;
+#define PREV_FADE_MS 600.0   // after Old line stays (S.worldOld ms) it fades out over this
+
+static bool prev_visible(void)
+{
+    return S.mode == MODE_WORLD && S.worldFollow == FOLLOW_WORLD && g_prevOk && g_prevW &&
+        g_lastMs - g_prevStart < S.worldOld + PREV_FADE_MS;
+}
+
+static void draw_prev(const Basis *b, float alpha)
+{
+    const float *pal = pal_now();
+    put3(u_c, b->c, 1);
+    put3(u_r, b->r, b->hw);
+    put3(u_u, b->u, b->hh);
+    glUniform2f_(u_uvoff, 0.0f, (float)PREV_ROW / TEX_ROWS);
+    glUniform2f_(u_uvmax, (float)g_prevW / TEX_W, (float)g_prevH / TEX_ROWS);
+    glUniform2f_(u_texel, 1.0f / g_prevW, 1.0f / g_prevH);
+    glUniform2f_(u_sub, 0.0f, 1.0f);
+    glUniform2f_(u_expand, 1.05f, 1.15f);
+    glUniform1i_(u_style, 0);
+    glUniform1f_(u_glow, 0.0f);
+    glUniform3f_(u_colA, pal[0] * 0.8f, pal[1] * 0.8f, pal[2] * 0.8f);
+    glUniform1f_(u_alpha, alpha);
+    quad();
+    text_uniforms();
+}
 
 // Background box, the line (line styles) or every word (word styles), then the next line,
 // smaller and dimmer below it. State already set by draw_setup.
@@ -1960,7 +2443,9 @@ static void draw_text(const Basis *b)
         glUniform3f_(u_colA, pal[0] * 0.85f, pal[1] * 0.85f, pal[2] * 0.85f);
         glUniform1f_(u_alpha, g_alpha * 0.55f);
         quad();
+        text_uniforms();
     }
+    if (!toast) particles_draw(b);
 }
 
 static void project(const float *v, float *out)  // MVP * (v, 0)
@@ -1978,6 +2463,67 @@ static bool orient(const float *c, float *r, float *u)
     if (pr[3] > 0 && pr[0] / pr[3] < pc[0] / pc[3]) { r[0] = -r[0]; r[1] = -r[1]; r[2] = -r[2]; }
     if (pu[3] > 0 && pu[1] / pu[3] < pc[1] / pc[3]) { u[0] = -u[0]; u[1] = -u[1]; u[2] = -u[2]; }
     return true;
+}
+
+// "Stays in the world": the line's spot in world blocks, worldDistance ahead of where you look
+// (to the side per Placement) when the line starts. g_camW comes from the sky's uCameraPosition;
+// the sky space has the world's axes (only scaled), so world offsets map straight into it.
+static void anchor_place(void)
+{
+    float d = (float)S.worldDistance, h = S.worldHeight / 10.0f;
+    float pa[3] = { g_camX * d, h, g_camZ * d }, ra[3] = { -g_camZ, 0, g_camX }, ua[3] = { 0, 1, 0 };
+    float sR = 1;
+    if (orient(pa, ra, ua)) sR = (ra[2] * g_camX - ra[0] * g_camZ) > 0 ? 1.0f : -1.0f;
+    float yaw = atan2f(g_camZ, g_camX) + sR * (g_lineSide * S.worldSpread * 0.017453f + g_lineJit);
+    g_anc[0] = g_camW[0] + cosf(yaw) * d;
+    g_anc[1] = g_camW[1] + h;
+    g_anc[2] = g_camW[2] + sinf(yaw) * d;
+    g_ancOk = true;
+}
+
+// A world spot -> a basis in sky space (cam = camera in sky space, s = sky scale) facing the player.
+static bool world_basis(const float *spot, float hh, float hw, float lift, const float *cam, float s, Basis *b)
+{
+    float p[3] = { spot[0] - g_camW[0], spot[1] - g_camW[1] + lift, spot[2] - g_camW[2] };
+    float l = sqrtf(p[0] * p[0] + p[2] * p[2]);
+    if (l < 0.5f) return false;
+    float r[3] = { -p[2] / l, 0, p[0] / l }, u[3] = { 0, 1, 0 };
+    if (!orient(p, r, u)) return false;
+    float is = 1.0f / s;
+    *b = (Basis){ { cam[0] + p[0] * is, cam[1] + p[1] * is, cam[2] + p[2] * is },
+                  { r[0] * is, r[1] * is, r[2] * is }, { u[0] * is, u[1] * is, u[2] * is }, hw, hh };
+    return true;
+}
+
+static void world_anchored(const float *cam, float s)
+{
+    if (!g_ancOk) anchor_place();
+    float dx = g_anc[0] - g_camW[0], dz = g_anc[2] - g_camW[2];
+    if (dx * dx + dz * dz > 48.0f * 48.0f) anchor_place();   // far away (teleport, long walk): comes along
+    float lift = S.worldFloat ? 0.08f * sinf((float)(g_lastMs * 0.0013)) : 0.0f;
+    GlState st;
+    state_save(&st);
+    GLboolean depth = glIsEnabled_(GL_DEPTH_TEST);
+    if (S.worldWalls) glDisable_(GL_DEPTH_TEST);
+    glUseProgram_(g_prog);
+    glUniformMatrix4fv_(u_mvp, 1, 0, g_mvp);
+    draw_setup(3, 0, 0.35f, S.skyBrightness / 100.0f);
+    Basis b;
+    if (prev_visible()) {
+        double age = g_lastMs - g_prevStart;
+        float a = 0.8f * (1.0f - clamp01((float)((age - S.worldOld) / PREV_FADE_MS)));
+        float hw = g_prevHH * (float)g_prevW / (float)g_prevH;
+        if (world_basis(g_prevAnc, g_prevHH, hw, lift, cam, s, &b)) draw_prev(&b, a);
+    }
+    if (g_textW && g_alpha > 0) {
+        float d = (float)S.worldDistance;
+        float hh = 0.35f * S.worldSize / 100.0f * g_rowsK, hw = hh * (float)g_textW / (float)g_textH;
+        if (hw > d * 1.2f) { hh *= d * 1.2f / hw; hw = d * 1.2f; }
+        g_curHH = hh;
+        if (world_basis(g_anc, hh, hw, lift, cam, s, &b)) draw_text(&b);
+    }
+    if (depth) glEnable_(GL_DEPTH_TEST);
+    state_restore(&st);
 }
 
 // "In front of you": a sign standing worldDistance blocks ahead (slowly following the heading),
@@ -2005,6 +2551,10 @@ static void world_draw(void)
     static bool logged;
     if (!logged) { logged = true; sl_log("world mode: sky scale %.4f, camera in sky space %.3f %.3f %.3f", s, cam[0], cam[1], cam[2]); }
 
+    if (S.worldFollow == FOLLOW_WORLD && g_haveCamW) { world_anchored(cam, s); return; }
+    static bool noCam;
+    if (S.worldFollow == FOLLOW_WORLD && !noCam) { noCam = true; sl_log("world anchor: no camera position from the sky, gliding instead"); }
+    if (!g_textW) return;
     float d = (float)S.worldDistance, h = S.worldHeight / 10.0f;
     // Which way is screen-right in sky space: orient() flips r to point right on screen.
     float pa[3] = { g_ancX * d, h, g_ancZ * d }, ra[3] = { -g_ancZ, 0, g_ancX }, ua[3] = { 0, 1, 0 };
@@ -2031,7 +2581,7 @@ static void world_draw(void)
     float p[3] = { dx * d, h, dz * d };                      // camera-relative, blocks
     float r[3] = { -dz, 0, dx }, u[3] = { 0, 1, 0 };          // faces the player
     if (!orient(p, r, u)) return;
-    float hh = 0.35f * S.worldSize / 100.0f, hw = hh * (float)g_textW / (float)g_textH;
+    float hh = 0.35f * S.worldSize / 100.0f * g_rowsK, hw = hh * (float)g_textW / (float)g_textH;
     if (hw > d * 1.2f) { hh *= d * 1.2f / hw; hw = d * 1.2f; }
 
     GlState st;
@@ -2062,8 +2612,8 @@ static void sky_after_draw(void)
         sl_log("first sky draw: depth test %d, func 0x%x, framebuffer %d, mvp %s",
             glIsEnabled_(GL_DEPTH_TEST), fn, fb, g_haveMvp ? "captured" : "missing");
     }
-    if (!g_ready || !g_haveMvp || (S.mode != MODE_SKY && S.mode != MODE_WORLD) || g_alpha <= 0 || !g_textW ||
-        g_toastUntil > g_lastMs) return;
+    if (!g_ready || !g_haveMvp || (S.mode != MODE_SKY && S.mode != MODE_WORLD) ||
+        ((g_alpha <= 0 || !g_textW) && !prev_visible()) || g_toastUntil > g_lastMs) return;
     if (S.mode == MODE_WORLD) { world_draw(); return; }
 
     float elev = (float)S.skyElevation * 3.14159265f / 180.0f;
@@ -2075,7 +2625,7 @@ static void sky_after_draw(void)
     float u[3] = { r[1] * c[2] - r[2] * c[1], r[2] * c[0] - r[0] * c[2], r[0] * c[1] - r[1] * c[0] };
     if (!orient(c, r, u)) return;
 
-    float hh = 0.055f * S.skySize / 100.0f, hw = hh * (float)g_textW / (float)g_textH;
+    float hh = 0.055f * S.skySize / 100.0f * g_rowsK, hw = hh * (float)g_textW / (float)g_textH;
     if (hw > 0.9f) { hh *= 0.9f / hw; hw = 0.9f; }
     GLint depthFunc = 0;
     glGetIntegerv_(GL_DEPTH_FUNC, &depthFunc);
@@ -2141,9 +2691,13 @@ static double g_repeatAt[256];
 
 static bool game_in_front(void)
 {
+#ifdef _WIN32
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     return pid == GetCurrentProcessId();
+#else
+    return in_focused();
+#endif
 }
 
 // Edge-triggered key; with repeat, held keys fire again after 400 ms, then every 70 ms.
@@ -2223,7 +2777,7 @@ static void frame(SDL_Window *win)
 
     keys(now);
 
-    bool toasting = g_toastUntil > now;
+    bool toasting = g_toastUntil > now, newLine = false;
     if (!toasting) {
         unsigned serial = 0;
         float progress = 0, since = 0, dur = 0;
@@ -2239,6 +2793,16 @@ static void frame(SDL_Window *win)
         g_progress = progress;
         g_since = since;
         if (idx != g_shownIdx || serial != g_shownSerial) {
+            bool anchored = S.mode == MODE_WORLD && S.worldFollow == FOLLOW_WORLD && g_haveCamW;
+            if (anchored && S.worldOld > 0 && g_textW && g_ancOk && g_shownIdx >= 0 && g_curHH > 0) {
+                // the line that was shown stays at its spot: its pixels go to the "previous" rows
+                upload_at(g_tex, PREV_ROW, g_textW, g_textH, GL_RG, g_mask);
+                g_prevW = g_textW; g_prevH = g_textH; g_prevHH = g_curHH;
+                memcpy(g_prevAnc, g_anc, sizeof g_anc);
+                g_prevStart = now;
+                g_prevOk = true;
+            }
+            newLine = idx >= 0 || idx == -3;
             wchar_t text[512];
             if (idx == -3) wcscpy(text, TR(L"SkyLyrics ♪ a sample line of lyrics", L"SkyLyrics ♪ przykładowa linijka tekstu"));
             else np_text(serial, idx, text, 512);
@@ -2261,6 +2825,7 @@ static void frame(SDL_Window *win)
                     S.worldPlace == 1 ? (prev > 0 ? -1.0f : 1.0f) : (rnd < 0.5f ? -1.0f : 1.0f);
                 g_lineJit = S.worldPlace == 0 ? 0.0f : (rnd - 0.5f) * (S.worldPlace == 4 ? 0.35f : 0.18f);
                 if (S.worldFollow == 2) { g_ancX = g_camX; g_ancZ = g_camZ; }   // shows up where you look now
+                if (anchored && idx >= 0) anchor_place();
             }
             int ms[MAX_WORDS];
             int n = idx >= 0 ? np_words(serial, idx, ms, MAX_WORDS) : 0;
@@ -2277,6 +2842,7 @@ static void frame(SDL_Window *win)
         if (idx == -3) g_fadeStart = now - 1000;   // preview never fades in again
     }
     g_alpha = g_textW ? (float)fmin(1.0, (now - g_fadeStart) / 250.0) : 0.0f;
+    particles_update((float)fmin(dt, 0.1), now, !toasting && g_textW && (g_shownIdx >= 0 || g_shownIdx == -3), newLine);
 
     if (g_haveMvp) {   // follow the camera's heading slowly, so the text drifts into view
         float fx = g_mvp[3], fz = g_mvp[11], l = sqrtf(fx * fx + fz * fz);
@@ -2317,7 +2883,7 @@ static void frame(SDL_Window *win)
         int keep[4] = { S.style, S.nextLine, S.background, S.bgOpacity };
         if (own) { S.style = lk[0]; S.nextLine = lk[1]; S.background = lk[2]; S.bgOpacity = lk[3]; }
         float size = own ? lk[5] : S.screenSize, y = own ? lk[4] : S.screenY;
-        float hpx = 0.05f * sh * size / 100.0f, wpx = hpx * g_textW / g_textH;
+        float hpx = 0.05f * sh * size / 100.0f * g_rowsK, wpx = hpx * g_textW / g_textH;
         if (wpx > sw * 0.85f) { hpx *= sw * 0.85f / wpx; wpx = sw * 0.85f; }
         float cy = 1.0f - 2.0f * y / 100.0f;
         Basis b = { { 0, cy, 0 }, { 2.0f / sw, 0, 0 }, { 0, 2.0f / sh, 0 }, wpx / 2, hpx / 2 };
@@ -2402,7 +2968,7 @@ static void frame(SDL_Window *win)
         if (g_alpha > 0 && g_textW) {   // live preview of the style inside the box
             float bx0 = x0 + (MENU_PAD + 6) * scale, bx1 = x0 + (MENU_W - MENU_PAD - 6) * scale,
                 by0 = y0 + (PREV_Y + 28) * scale, by1 = y0 + (PREV_Y + PREV_H - 6) * scale;
-            float hpx = (by1 - by0) * (S.nextLine ? 0.24f : 0.3f), wpx = hpx * g_textW / g_textH;
+            float hpx = fminf((by1 - by0) * (S.nextLine ? 0.24f : 0.3f) * g_rowsK, (by1 - by0) * 0.6f), wpx = hpx * g_textW / g_textH;
             if (wpx > (bx1 - bx0) * 0.8f) { hpx *= (bx1 - bx0) * 0.8f / wpx; wpx = (bx1 - bx0) * 0.8f; }
             float midY = (by0 + by1) / 2 - (S.nextLine && g_nextW ? hpx * 0.45f : 0);
             float cx = (bx0 + bx1) / 2 / sw * 2 - 1, cy = 1 - midY / sh * 2;
@@ -2423,9 +2989,15 @@ static bool resolve(void)
 {
     if (g_real) return r_SwapWindow && r_GetProcAddress;
     wchar_t path[MAX_PATH];
-    sl_path(path, L"SDL3_real.dll");
+    sl_path(path, SL_REAL_FILE);
+#ifdef _WIN32
     g_real = LoadLibraryW(path);
-    if (!g_real) { sl_log("cannot load SDL3_real.dll"); return false; }
+#else
+    char p8[MAX_PATH * 4];
+    sl_utf8(path, -1, p8, sizeof p8);
+    g_real = dlopen(p8, RTLD_NOW | RTLD_LOCAL);   // already loaded as our DT_NEEDED: same handle
+#endif
+    if (!g_real) { sl_log("cannot load the game's SDL3 (%ls)", SL_REAL_FILE); return false; }
     r_SwapWindow = (PFN_SwapWindow)GetProcAddress(g_real, "SDL_GL_SwapWindow");
     r_GetProcAddress = (PFN_GetProcAddress)GetProcAddress(g_real, "SDL_GL_GetProcAddress");
     r_GetWindowSizeInPixels = (PFN_GetWindowSizeInPixels)GetProcAddress(g_real, "SDL_GetWindowSizeInPixels");
@@ -2447,7 +3019,14 @@ bool SDL_GL_SwapWindow(SDL_Window *window)
         QueryPerformanceFrequency(&f);
         g_qpcToMs = 1000.0 / (double)f.QuadPart;
         g_startMs = now_ms();
+#ifdef _WIN32
         g_pl = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_POLISH;
+#else
+        const char *lang = getenv("LC_ALL");
+        if (!lang || !lang[0]) lang = getenv("LC_MESSAGES");
+        if (!lang || !lang[0]) lang = getenv("LANG");
+        g_pl = lang && !strncmp(lang, "pl", 2);
+#endif
         settings_load();
         gl_init();
         np_start();
@@ -2470,12 +3049,18 @@ SDL_FunctionPointer SDL_GL_GetProcAddress(const char *proc)
     WRAP(glUseProgram)
     WRAP(glDrawElements)
     WRAP(glDrawArrays)
+    WRAP(glProgramUniform3fv)
+    WRAP(glProgramUniform3f)
+    WRAP(glUniform3fv)
+    WRAP(glUniform3f)
     return fn;
 }
 
+#ifdef _WIN32
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) { g_self = inst; DisableThreadLibraryCalls(inst); }
     return TRUE;
 }
+#endif

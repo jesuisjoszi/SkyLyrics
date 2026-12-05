@@ -1,6 +1,10 @@
 // Shared declarations of the SkyLyrics proxy (proxy.c = SDL/GL side, nowplaying.c = helper side).
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "linux_compat.h"
+#endif
 
 void sl_log(const char *fmt, ...);                 // startup / error lines, capped
 void sl_path(wchar_t *out, const wchar_t *file);  // file next to our SDL3.dll
@@ -20,7 +24,7 @@ unsigned np_info_serial(int *playing);
 float np_song_progress(void);                      // 0..1 through the song, -1 = unknown
 
 #include <stdbool.h>
-HMODULE sl_real_module(void);                      // SDL3_real.dll (loaded on first use)
+HMODULE sl_real_module(void);                      // SDL3_real.dll / the renamed libSDL3.so (loaded on first use)
 
 // input.c: menu input taken from SDL while the menu is open (event thread -> render thread).
 enum { IN_MOVE, IN_DOWN, IN_UP, IN_WHEEL, IN_KEY, IN_CHAR };
