@@ -1,7 +1,26 @@
 # SkyLyrics
 
-The lyrics of the music you play on your PC, live in Hytale: in the sky, around you or on screen.
-Synced word by word, 20+ styles, presets, fonts, colours from the album cover and a now-playing panel.
+The lyrics of the music you play on your PC, live in Hytale: written in the sky, floating around you
+or as a line on screen. Synced line by line and word by word, with 22 styles, 12 presets, fonts,
+colours from the album cover and a now-playing panel.
+
+![SkyLyrics under the aurora](docs/night.jpg)
+
+| In the sky | Around you |
+| --- | --- |
+| ![Lyrics in the sky](docs/sky.gif) | ![Lyrics around the player](docs/around-you.gif) |
+
+- [Install](#install)
+- [Where the lyrics show](#where-the-lyrics-show)
+- [Styles](#styles)
+- [Presets](#presets)
+- [Settings](#settings)
+- [Now-playing panel](#now-playing-panel)
+- [Main menu and loading screens](#main-menu-and-loading-screens)
+- [Keys and settings file](#keys-and-settings-file)
+- [Where the lyrics come from](#where-the-lyrics-come-from)
+- [What it does to your game](#what-it-does-to-your-game)
+- [Troubleshooting](#troubleshooting)
 
 ## Install
 
@@ -10,21 +29,210 @@ Synced word by word, 20+ styles, presets, fonts, colours from the album cover an
 3. Double click `SkyLyrics.cmd`.
 4. Pick the game with Left / Right (Release or Pre-release), then **Install / reinstall**.
 
-In game press **Insert** for the menu.
+Start the game, play a song in Spotify, a browser or any player that shows in the Windows media
+controls, and press **Insert** for the menu.
 
-The same menu updates SkyLyrics from GitHub, uninstalls it and opens the settings or the log.
-After a Hytale update that replaced the game files, run **Install / reinstall** again.
+The same setup window also has:
+
+| Option | What it does |
+| --- | --- |
+| Install / reinstall | Installs SkyLyrics, or puts it back after a Hytale update replaced the game files |
+| Update from GitHub | Downloads the newest release, checks it and installs it |
+| Uninstall | Removes SkyLyrics and restores the original game file |
+| Open settings file | Opens `settings.ini` in Notepad |
+| Open log | Opens `skylyrics.log` of the chosen game |
+
+## Where the lyrics show
+
+Chosen in **General > Show lyrics**.
+
+| Mode | Description |
+| --- | --- |
+| In the sky | Big letters on the sky dome, above the horizon, always behind the world |
+| Around you | Lines placed in the world a few blocks from you; they can appear ahead or to the sides and follow you as you turn |
+| On screen | A line on the screen like subtitles |
+| Off | Nothing is shown |
+
+## Styles
+
+Chosen in **Look > Style**. The first 14 animate the whole line, the last 8 animate every word on its own.
+
+![The in-game menu](docs/menu.png)
+
+**Line styles**
+
+| Style | Description |
+| --- | --- |
+| Classic | Clean line with an outline |
+| Glow | Soft light around the letters |
+| Karaoke | The line fills with the accent colour as it is sung |
+| Wave | The letters ripple like a wave |
+| Typewriter | The line is typed out letter by letter |
+| Rainbow | Colours run through the line |
+| Gradient | Main colour on the left, accent colour on the right |
+| Neon | A glowing neon tube |
+| Shimmer | A shine sweeps across the letters |
+| Arc | The line bends into an arc |
+| Pulse | The line beats gently |
+| Rise | The line floats up into place |
+| Shadow | A coloured drop shadow under the letters |
+| Aurora | Shifting green and violet like the northern lights |
+
+**Word styles**
+
+| Style | Description |
+| --- | --- |
+| Floating words | Words scattered around their place, each one appears when it is sung and drifts |
+| Word by word | The line builds up as each word pops in on time |
+| Falling words | Words drop into the line from above |
+| Assemble | The whole line starts scattered and each word flies into place when sung |
+| Bouncing words | The word being sung jumps |
+| Spiral | Words laid along a slowly turning spiral |
+| Stairs | Every word one step lower |
+| One word | Only the word being sung, big, in the middle |
+
+When a song has word timing the words follow it exactly; otherwise the words are spread over the line.
+
+## Presets
+
+**Look > Preset** sets style, colours, next line, background, brightness, font, weight and capitals in
+one go. Changing any of those afterwards switches back to *Own settings*.
+
+| Preset | Look |
+| --- | --- |
+| Clean | Classic, white, next line and a background box |
+| Neon | Neon tube in candy colours |
+| Music video | Word by word in bold capitals over a background |
+| Karaoke | Karaoke fill in gold |
+| Sunset | Gradient in sunset colours, Georgia font |
+| Aurora | Aurora colours in the sky |
+| Retro | Typewriter in Consolas with lime colours |
+| Dreamy | Floating words in lavender, handwritten font |
+| Campfire | Pulsing fire colours |
+| Poster | One big word at a time in Impact capitals |
+| Frost | Shimmer in ice colours |
+| Scattered | Words assembling in mint colours |
+
+**Colours** (Look > Colours): White, Sunset, Ocean, Aurora, Fire, Candy, Gold, Mint, Lavender, Rose,
+Ice, Lime, and *From the album cover*, which picks the main and accent colour from the cover of the
+song that is playing.
+
+**Fonts** (Look > Font), all shipped with Windows 10 / 11: Segoe UI, Bahnschrift, Georgia,
+Trebuchet MS, Arial, Impact, Segoe Print, Segoe Script, Comic Sans MS, Consolas, Gabriola.
+**Weight**: Normal, Semibold, Bold, Extra bold.
+
+## Settings
+
+Every setting is in the in-game menu (Insert) and has a one-line description at the bottom of the
+menu. The search box at the top finds a setting by name. Changes apply at once and are saved.
+
+**General**
+
+| Setting | Range | Description |
+| --- | --- | --- |
+| Show lyrics | In the sky / Around you / On screen / Off | Where the lyrics show |
+| Timing (+ = earlier) | -5000 to +5000 ms | Moves the lyrics earlier or later when they do not match the song |
+| In the main menu and loading | on / off | Lyrics outside a world too (off by default) |
+| Look in the menu | 5 looks | How the lyrics look in the main menu and while loading |
+
+**Look**
+
+| Setting | Range | Description |
+| --- | --- | --- |
+| Preset | 12 presets | Ready-made looks, see above |
+| Style | 22 styles | How the line appears and moves |
+| Colours | 13 palettes | Main and accent colour |
+| Font / Weight / Capitals | | Typeface, boldness, CAPITAL LETTERS |
+| Next line below | on / off | The upcoming line, smaller, under the current one |
+| Background behind the text | on / off | A dark rounded box, easier to read on a bright sky |
+| Background opacity | 10 to 90 % | How dark that box is |
+| Brightness | 25 to 400 % | Text brightness in the sky and around you |
+
+**Sky**
+
+| Setting | Range | Description |
+| --- | --- | --- |
+| Size | 25 to 300 % | Size of the text in the sky |
+| Height above the horizon | 5 to 80 degrees | How high the text hangs |
+
+**Around you**
+
+| Setting | Range | Description |
+| --- | --- | --- |
+| Placement | Ahead / Left and right in turn / Left / Right / Random side | Where each new line appears |
+| Side angle | 10 to 80 degrees | How far to the side the lines appear |
+| Following | Locked in view / Glides after you / Stays until you look away | How the text follows when you turn |
+| Following speed | 1 to 100 % | How quickly the text catches up when gliding |
+| Keep in view | on / off | Never lets the text drift far from where you look |
+| Gentle floating | on / off | The text bobs gently up and down |
+| Distance | 2 to 30 blocks | How far from you the text stands |
+| Height (eye level = 0) | -3 to +6 blocks | Height compared to your eyes |
+| Size | 25 to 300 % | Size of the text |
+| Visible through walls | on / off | Shows the text even when blocks are in the way |
+
+**Screen**
+
+| Setting | Range | Description |
+| --- | --- | --- |
+| Size | 25 to 300 % | Size of the line |
+| Position from the top | 5 to 95 % | How far down the screen it sits |
+
+## Now-playing panel
+
+**Now playing** tab: a small panel with the album cover, title and artist.
+
+| Setting | Range | Description |
+| --- | --- | --- |
+| Show what is playing | on / off | Turns the panel on |
+| Look | Minimal (no background) / Glass / Card / One line | Panel look |
+| Place | Top left / Top right / Bottom left / Bottom right / Your spot | Corner, or drag the panel anywhere with the mouse while the menu is open |
+| Size | 50 to 200 % | Size of the panel |
+| Song progress | on / off | A thin line showing how far into the song you are |
+| Album cover | on / off | Shows the cover from your player |
+
+## Main menu and loading screens
+
+Off by default. Turn on **General > In the main menu and loading** and pick a look: Subtitles,
+Karaoke, Big in the middle, Neon, or Like in the game (your own settings).
+
+## Keys and settings file
+
+| Key | Action |
+| --- | --- |
+| Insert | Opens and closes the menu |
+| Mouse, wheel, arrows, Enter | Use the menu; Esc closes it |
+
+The settings live in `%LOCALAPPDATA%\SkyLyrics\settings.ini` (created on the first start). Extra
+keys can be set there as Windows virtual-key codes, `0` = none:
+
+| Entry | Default | Action |
+| --- | --- | --- |
+| `MenuKey` | `45` (Insert) | Opens the menu |
+| `ToggleKey` | `0` | Shows / hides the lyrics |
+| `EarlierKey` / `LaterKey` | `0` | Moves the timing earlier / later while playing |
+
+## Where the lyrics come from
+
+The song comes from the Windows media controls (Spotify, YouTube in a browser, YouTube Music apps and
+other players). Lyrics are looked up on lrclib.net first, then NetEase and Kugou. Titles such as
+"Song (Official Video) ft. Someone" or channels like "Artist - Topic" are cleaned up before the search.
+Only the title, artist, album and length are sent. Found lyrics are cached on your PC.
 
 ## What it does to your game
 
-SkyLyrics is a client-side `SDL3.dll` proxy in the game's `Client` folder. The game's own
-`SDL3.dll` is renamed to `SDL3_real.dll`; every replaced file is kept in `backups\` next to the
-installer, and **Uninstall** puts the original back. It works next to Aurora Shaders and never
-touches its files.
+SkyLyrics is a client-side `SDL3.dll` proxy in the game's `Client` folder. The game's own `SDL3.dll`
+is renamed to `SDL3_real.dll`; every replaced file is kept in `backups\` next to the installer, and
+**Uninstall** puts the original back. It works next to Aurora Shaders and never touches its files.
+Nothing is added to worlds or servers.
 
-Song info comes from Windows (the media controls of Spotify, YouTube in a browser, YouTube Music
-apps and others). To find lyrics it sends only the title, artist, album and length to
-lrclib.net, NetEase and Kugou.
+## Troubleshooting
+
+- **Nothing shows after a Hytale update**: the update replaced the game files. Run
+  `SkyLyrics.cmd` and choose Install / reinstall.
+- **No lyrics for a song**: none of the sources has it, or the player reports a strange title.
+  The song name still shows in the panel. Lyrics found later are picked up the next time.
+- **Lyrics are early or late**: use General > Timing.
+- **Something else**: open the log from the setup window and include it when you report a problem.
 
 ## Build from source
 
