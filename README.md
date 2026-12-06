@@ -166,7 +166,7 @@ search box at the top finds a setting by name. Changes apply at once and are sav
 | This song only | -5000 to +5000 ms | Extra timing for the song playing now, remembered and used every time it plays again (added to Timing) |
 | In the main menu and loading | on / off | Lyrics outside a world too (off by default) |
 | Look in the menu | 5 looks | How the lyrics look in the main menu and while loading |
-| Language | Auto / English / Polski | Language of the menu and messages; Auto follows your system |
+| Language | Auto / English / Polish | Language of the menu and messages; Auto follows your system |
 | Updates | Off / Only tell me / Install by itself | Looks for a new SkyLyrics on GitHub about a minute after the game starts (at most every 6 hours). *Install by itself* checks the download, makes sure it fits your game and swaps it in; the new version runs from the next game start. Off by default. On Linux it only tells you. |
 
 **Look**

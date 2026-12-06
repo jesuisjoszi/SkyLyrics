@@ -21,7 +21,7 @@
 #include <sys/stat.h>
 #endif
 
-#define SL_VERSION "0.1.2"
+#define SL_VERSION "0.1.3"
 #define SETTINGS_VERSION 2
 
 // ---------------------------------------------------------------- SDL side
@@ -1786,7 +1786,7 @@ static void ui_wrap(HFONT f, const wchar_t *t, float x0, float y0, float x1, flo
 static void seg_label(const Row *r, int i, wchar_t *out, int cap)
 {
     if (r->v == &S.updates) _snwprintf(out, cap, L"%ls", TR(UPDATE_SHORT_EN, UPDATE_SHORT_PL)[i]);
-    else if (r->v == &S.lang) _snwprintf(out, cap, L"%ls", i == 0 ? L"Auto" : i == 1 ? L"English" : L"Polski");
+    else if (r->v == &S.lang) _snwprintf(out, cap, L"%ls", i == 0 ? L"Auto" : i == 1 ? TR(L"English", L"Angielski") : TR(L"Polish", L"Polski"));
     else _snwprintf(out, cap, L"%d", i + 1);
     out[cap - 1] = 0;
 }
