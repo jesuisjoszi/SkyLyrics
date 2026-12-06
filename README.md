@@ -38,6 +38,7 @@ The same setup window also has:
 | --- | --- |
 | Install / reinstall | Installs SkyLyrics, or puts it back after a Hytale update replaced the game files |
 | Update from GitHub | Downloads the newest release, checks it and installs it |
+| Auto update | Off / Only tell me / Install by itself, the same setting as General > Updates in the game (Hytale must be closed) |
 | Uninstall | Removes SkyLyrics and restores the original game file |
 | Open settings file | Opens `settings.ini` in Notepad |
 | Open log | Opens `skylyrics.log` of the chosen game |
@@ -114,8 +115,16 @@ When a song has word timing the words follow it exactly; otherwise the words are
 
 ## Presets
 
-**Look > Preset** sets style, colours, next line, background, brightness, font, weight and capitals in
-one go. Changing any of those afterwards switches back to *Own settings*.
+**Look > Preset** is one list: your own presets on top, ready-made looks below.
+
+- **Save as my preset 1-5**: click a number and everything you have set now (look, place, panel)
+  is saved as that preset. Grey numbers are empty, a bright one is replaced.
+- **Preset name**: type a name before you save and the preset shows under it in the list. To rename
+  one, pick it, type the new name and press Enter.
+- Pick **My preset N** from the list to get all those settings back.
+- A **ready-made look** changes only the look (style, colours, next line, background, brightness,
+  font, weight, capitals).
+- Change anything by hand and the list shows *Your changes (not saved)* until you save them.
 
 | Preset | Look |
 | --- | --- |
@@ -143,8 +152,9 @@ Segoe Script, Comic Sans MS, Consolas, Gabriola (shipped with Windows 10 / 11), 
 
 ## Settings
 
-Every setting is in the in-game menu (Insert) and has a one-line description at the bottom of the
-menu. The search box at the top finds a setting by name. Changes apply at once and are saved.
+Every setting is in the in-game menu (Insert), grouped in sections on six tabs. Point at a setting
+and the card on the right tells you what it does; the preview above it shows your lyrics look. The
+search box at the top finds a setting by name. Changes apply at once and are saved.
 
 **General**
 
@@ -152,19 +162,22 @@ menu. The search box at the top finds a setting by name. Changes apply at once a
 | --- | --- | --- |
 | Show lyrics | In the sky / Around you / On screen / Off | Where the lyrics show |
 | Timing (+ = earlier) | -5000 to +5000 ms | Moves the lyrics earlier or later when they do not match the song |
+| This song only | -5000 to +5000 ms | Extra timing for the song playing now, remembered and used every time it plays again (added to Timing) |
 | In the main menu and loading | on / off | Lyrics outside a world too (off by default) |
 | Look in the menu | 5 looks | How the lyrics look in the main menu and while loading |
+| Updates | Off / Only tell me / Install by itself | Looks for a new SkyLyrics on GitHub about a minute after the game starts (at most every 6 hours). *Install by itself* checks the download, makes sure it fits your game and swaps it in; the new version runs from the next game start. Off by default. On Linux it only tells you. |
 
 **Look**
 
 | Setting | Range | Description |
 | --- | --- | --- |
-| Preset | 12 presets | Ready-made looks, see above |
+| Preset | My presets 1-5 + 12 looks | Pick one from the list, see above |
 | Style | 27 styles | How the line appears and moves |
 | Colours | 13 palettes | Main and accent colour |
 | Font / Weight / Capitals | | Typeface, boldness, CAPITAL LETTERS |
 | Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |
 | Particles | Off / Notes / Stars / Notes and stars / Hearts / Sparkles / Confetti / Snow / Everything | Little things around the text: rising notes, stars or hearts, sparkles twinkling over the words, confetti shot up on each new line, falling snow |
+| Pulse with the music | 0 to 100% | The text grows a little on each beat and strong beats send particles up. Reads only how loud your PC plays (Windows; nothing is recorded). 0 = off |
 | Next line below | on / off | The upcoming line, smaller, under the current one |
 | Background behind the text | on / off | A dark rounded box, easier to read on a bright sky |
 | Background opacity | 10 to 90 % | How dark that box is |
@@ -240,6 +253,12 @@ The song comes from the Windows media controls (Spotify, YouTube in a browser, Y
 other players). Lyrics are looked up on lrclib.net first, then NetEase and Kugou. Titles such as
 "Song (Official Video) ft. Someone" or channels like "Artist - Topic" are cleaned up before the search.
 Only the title, artist, album and length are sent. Found lyrics are cached on your PC.
+
+**Your own lyrics**: General > *My lyrics folder* opens `%LOCALAPPDATA%\SkyLyrics\my-lyrics`
+(Linux `~/.config/skylyrics/my-lyrics`). Put `.lrc` files there named `Artist - Title.lrc` (or just
+`Title.lrc`); they are used before any website. A file without timestamps is spread over the song.
+With General > Updates switched on, SkyLyrics also reads its own latest release on GitHub
+(api.github.com); nothing about you or your music is sent there.
 
 ## What it does to your game
 

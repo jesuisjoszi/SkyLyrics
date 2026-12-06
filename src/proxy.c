@@ -21,7 +21,7 @@
 #include <sys/stat.h>
 #endif
 
-#define SL_VERSION "0.1.0"
+#define SL_VERSION "0.1.1"
 #define SETTINGS_VERSION 2
 
 // ---------------------------------------------------------------- SDL side
@@ -161,6 +161,9 @@ static const int LOBBY[LOBBY_COUNT][6] = {
     { -1 },                        // like in the game
 };
 static const wchar_t *LOBBY_EN[LOBBY_COUNT] = { L"Subtitles", L"Karaoke", L"Big, in the middle", L"Neon", L"Like in the game" };
+#define UPDATE_COUNT 3
+static const wchar_t *UPDATE_EN[UPDATE_COUNT] = { L"Off", L"Only tell me", L"Install by itself" };
+static const wchar_t *UPDATE_PL[UPDATE_COUNT] = { L"Wył.", L"Tylko powiedz", L"Instaluj sam" };
 static const wchar_t *LOBBY_PL[LOBBY_COUNT] = { L"Napisy na dole", L"Karaoke", L"Duży, na środku", L"Neon", L"Jak w grze" };
 
 // "Around you" placement and how the line follows the view.
@@ -204,9 +207,9 @@ static const int PRESETS[PRESET_COUNT][9] = {
     { 8, 10, 1, 1, 35, 120, 1, 1, 0 },    // Frost
     { 17, 7, 0, 0, 45, 130, 0, 2, 0 },    // Scattered
 };
-static const wchar_t *PRESET_EN[PRESET_COUNT] = { L"Own settings", L"Clean", L"Neon", L"Music video", L"Karaoke",
+static const wchar_t *PRESET_EN[PRESET_COUNT] = { L"Your own look", L"Clean", L"Neon", L"Music video", L"Karaoke",
     L"Sunset", L"Aurora", L"Retro", L"Dreamy", L"Campfire", L"Poster", L"Frost", L"Scattered" };
-static const wchar_t *PRESET_PL[PRESET_COUNT] = { L"Własne ustawienia", L"Czysty", L"Neon", L"Teledysk", L"Karaoke",
+static const wchar_t *PRESET_PL[PRESET_COUNT] = { L"Twój własny wygląd", L"Czysty", L"Neon", L"Teledysk", L"Karaoke",
     L"Zachód słońca", L"Zorza", L"Retro", L"Marzenie", L"Ognisko", L"Plakat", L"Szron", L"Rozsypane" };
 
 // ---------------------------------------------------------------- settings
@@ -215,16 +218,25 @@ static struct {
     int skyElevation, skySize, skyBrightness, screenY, screenSize;
     int worldDistance, worldHeight, worldSize, worldWalls;   // height in 0.1 blocks
     int nextLine, background, bgOpacity, widget, widgetCorner, widgetSize, widgetCover;
-    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetStyle, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep, wrap, particles, worldOld;
+    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetStyle, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep, wrap, particles, worldOld, updates, pulse;
     wchar_t font[64];
 } S;
 static wchar_t g_ini[MAX_PATH];
+// Preset list: 0..4 = my presets (whole settings, presets\presetN.ini), 5.. = ready-made looks
+// (PRESETS[1..]), -1 = changed by hand since. g_saveTo: the save row (-1 = nothing pressed).
+static int g_pick = -1, g_saveTo = -1;
+#define NAME_MAX 24
+static wchar_t g_presetName[5][NAME_MAX + 1];   // own names of my presets ("" = "My preset N")
+static wchar_t g_nameBuf[NAME_MAX + 1];         // the name field in the menu
+static bool g_nameFocus;
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 static int ini_int(const wchar_t *key, int def, int lo, int hi)
 {
-    return clampi((int)GetPrivateProfileIntW(L"SkyLyrics", key, def, g_ini), lo, hi);
+    wchar_t s[24];   // read as text: GetPrivateProfileInt may turn negative values into 0
+    GetPrivateProfileStringW(L"SkyLyrics", key, L"", s, 24, g_ini);
+    return clampi(s[0] ? (int)wcstol(s, NULL, 10) : def, lo, hi);
 }
 
 static void ini_put(const wchar_t *key, int v)
@@ -275,6 +287,9 @@ static void settings_save(void)
     ini_put(L"LineWrap", S.wrap);
     ini_put(L"Particles", S.particles);
     ini_put(L"WorldOldLineMs", S.worldOld);
+    ini_put(L"AutoUpdate", S.updates);
+    ini_put(L"MusicPulse", S.pulse);
+    ini_put(L"PresetPick", g_pick);
     ini_put(L"MenuKey", S.menuKey);
     ini_put(L"ToggleKey", S.toggleKey);
     ini_put(L"EarlierKey", S.earlierKey);
@@ -302,6 +317,47 @@ static void fonts_load(void)
     sl_log("game fonts loaded: %d of 2", ok);
 }
 
+#ifdef _WIN32
+#define SL_SEP L"\\"
+#else
+#define SL_SEP L"/"
+#endif
+#define MYPRESET_COUNT 5
+static wchar_t g_dir[MAX_PATH], g_songIni[MAX_PATH];   // %LOCALAPPDATA%\SkyLyrics (Linux ~/.config/skylyrics)
+static bool g_slotUsed[MYPRESET_COUNT];
+static void settings_read(void);
+
+static void my_preset_path(wchar_t *out, int slot)
+{
+    _snwprintf(out, MAX_PATH, L"%ls" SL_SEP L"presets" SL_SEP L"preset%d.ini", g_dir, slot + 1);
+    out[MAX_PATH - 1] = 0;
+}
+
+static bool file_exists(const wchar_t *path)
+{
+    FILE *f = _wfopen(path, L"rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+static bool my_preset_exists(int slot)
+{
+    wchar_t path[MAX_PATH];
+    my_preset_path(path, slot);
+    return file_exists(path);
+}
+
+static void make_dir(const wchar_t *path)
+{
+#ifdef _WIN32
+    CreateDirectoryW(path, NULL);
+#else
+    char p8[MAX_PATH * 4];
+    sl_utf8(path, -1, p8, sizeof p8);
+    mkdir(p8, 0755);
+#endif
+}
+
 static void settings_load(void)
 {
 #ifdef _WIN32
@@ -323,7 +379,28 @@ static void settings_load(void)
     strncat(dir, "/settings.ini", sizeof dir - strlen(dir) - 1);
     MultiByteToWideChar(CP_UTF8, 0, dir, -1, g_ini, MAX_PATH);
 #endif
+    wcscpy(g_dir, g_ini);
+    wchar_t *sep = wcsrchr(g_dir, SL_SEP[0]);
+    if (sep) *sep = 0;
+    _snwprintf(g_songIni, MAX_PATH, L"%ls" SL_SEP L"song-timing.ini", g_dir);
+    g_songIni[MAX_PATH - 1] = 0;
+    settings_read();
+    g_pick = ini_int(L"PresetPick", -1, -1, MYPRESET_COUNT + PRESET_COUNT - 2);
+    for (int i = 0; i < MYPRESET_COUNT; i++) {
+        g_slotUsed[i] = my_preset_exists(i);
+        wchar_t path[MAX_PATH];
+        my_preset_path(path, i);
+        GetPrivateProfileStringW(L"SkyLyrics", L"PresetName", L"", g_presetName[i], NAME_MAX + 1, path);
+    }
+    if (g_pick >= 0 && g_pick < MYPRESET_COUNT) wcscpy(g_nameBuf, g_presetName[g_pick]);
+    settings_save();   // writes missing keys and the v2 migration
+    fonts_load();
+    sl_log("settings: %ls (mode %ls, style %d, palette %d)", g_ini, MODE_IDS[S.mode], S.style, S.palette);
+}
 
+// Every setting from g_ini (settings.ini, or a saved preset while loading one).
+static void settings_read(void)
+{
     int version = ini_int(L"Version", 1, 0, 1000);
     wchar_t mode[16];
     GetPrivateProfileStringW(L"SkyLyrics", L"Mode", L"sky", mode, 16, g_ini);
@@ -357,6 +434,7 @@ static void settings_load(void)
     S.wrap = ini_int(L"LineWrap", 1, 0, WRAP_COUNT - 1);
     S.particles = ini_int(L"Particles", 3, 0, PARTS_COUNT - 1);
     S.worldOld = ini_int(L"WorldOldLineMs", 1000, 0, 10000);
+    S.updates = ini_int(L"AutoUpdate", 0, 0, UPDATE_COUNT - 1);   // opt-in: no GitHub call unless asked
     S.background = ini_int(L"Background", 0, 0, 1);
     S.bgOpacity = ini_int(L"BackgroundOpacity", 45, 10, 90);
     S.widget = ini_int(L"Widget", 1, 0, 1);
@@ -375,9 +453,7 @@ static void settings_load(void)
     S.widgetStyle = ini_int(L"WidgetStyle", 0, 0, WSTYLE_COUNT - 1);
     S.lobby = ini_int(L"MenuLyrics", 0, 0, 1);
     S.lobbyLook = ini_int(L"MenuLyricsLook", 0, 0, LOBBY_COUNT - 1);
-    settings_save();   // writes missing keys and the v2 migration
-    fonts_load();
-    sl_log("settings: %ls (mode %ls, style %d, palette %d)", g_ini, MODE_IDS[S.mode], S.style, S.palette);
+    S.pulse = ini_int(L"MusicPulse", 0, 0, 100);
 }
 
 // ---------------------------------------------------------------- GL
@@ -738,26 +814,44 @@ static const char *FS =
 #define PART_CELLS 8
 #define TEX_ROWS (PART_ROW + PART_CELL)
 #define PAD 14
-#define MENU_W 760
+// Menu layout (menu units; x scale = pixels). Two columns: settings list left; preview, now
+// playing and the description of the pointed-at setting right.
+#define MENU_W 1040
 #define MENU_PAD 24
-#define SEARCH_X0 300
-#define CLOSE_X0 (MENU_W - 60)
-#define HELP_X0 (MENU_W - MENU_PAD - 180)   // "Help on Discord" button in the now-playing row
+#define HDR_Y0 16
+#define HDR_Y1 60
+#define SEARCH_X0 400
+#define SEARCH_X1 728
+#define HELP_X0 740
+#define HELP_X1 952
+#define CLOSE_X0 964
 #define HELP_URL L"https://discord.com/invite/6cmUR94bhA"
-#define TAB_Y 92
-#define TAB_H 40
-#define LIST_Y 148
-#define ROW_H 48
-#define LIST_H (6 * ROW_H)
-#define CTRL_X0 400
-#define TRACK_X1 (MENU_W - MENU_PAD - 104)
-#define PREV_Y (LIST_Y + LIST_H + 12)
-#define PREV_H 112
-#define MENU_H (PREV_Y + PREV_H + 52)
+#define TAB_Y 80           // tiles, names under them, lit bar
+#define TILE 40
+#define TAB_SLOT 100
+#define TAB_H 70
+#define COL_X0 24          // settings column
+#define COL_X1 632
+#define CTRL_X0 356
+#define CTRL_X1 (COL_X1 - 8)
+#define TRACK_X1 (CTRL_X1 - 116)
+#define SIDE_X0 656        // right column
+#define SIDE_X1 (MENU_W - MENU_PAD)
+#define NP_Y0 (TAB_Y - 2)
+#define NP_Y1 (TAB_Y + 62)
+#define LIST_Y 168
+#define ROW_H 44
+#define LIST_H (11 * ROW_H)
+#define PV_Y0 LIST_Y
+#define PV_Y1 (LIST_Y + 244)
+#define DESC_Y0 (PV_Y1 + 12)
+#define DESC_Y1 (LIST_Y + LIST_H)
+#define FOOT_Y (LIST_Y + LIST_H + 12)
+#define MENU_H (FOOT_Y + 40)
 #define WID_W 460
 #define WID_H 104
-#define UI_MAX_W 1856       // panel textures hold the menu up to scale 2, the widget up to 4
-#define UI_MAX_H 1232
+#define UI_MAX_W 2080       // panel textures hold the menu up to scale 2, the widget up to 4
+#define UI_MAX_H 1328
 #define WID_TEX_H 448
 static bool g_glTried, g_ready;
 static GLuint g_prog, g_vao, g_tex, g_menuTex, g_widTex;
@@ -772,6 +866,10 @@ static float g_ancX = 0, g_ancZ = -1; // "around you": heading the line hangs of
 static float g_lineSide, g_lineJit;   // side (-1 left, 0 ahead, +1 right) and a small angle (rad) per line
 static unsigned g_rng = 0x2545F491u;
 static double g_qpcToMs, g_startMs, g_lastMs, g_fadeStart, g_toastUntil;
+static float g_pulse;                 // 0..1 beat now x Pulse with the music (0 = off / no sound)
+static int g_songOff;                 // "This song only" timing of the track playing now
+static wchar_t g_songKey[12];         // its key in song-timing.ini, "" = nothing playing
+static bool g_songDirty;
 static bool g_menuOpen, g_menuDirty;
 static int g_menuSel = -1;
 
@@ -868,6 +966,7 @@ static void gl_init(void)
 // Uploads tightly packed pixels into the top-left of a texture on unit 15, state restored.
 static void upload_at(GLuint tex, int y, int w, int h, GLenum format, const void *pixels)
 {
+    if (!tex) return;   // no texture yet (and the offline menu test has no GL)
     GLint prevActive = 0, prevTex = 0, prevUnpack = 0, prevAlign = 0, prevRow = 0;
     glGetIntegerv_(GL_ACTIVE_TEXTURE, &prevActive);
     glActiveTexture_(GL_TEXTURE0 + 15);
@@ -1119,34 +1218,58 @@ static void upload_text(const wchar_t *text)
 // Window with a search box, tabs (rounded tiles), a scrolling list of settings (sliders,
 // switches, choices) and a live preview box (the text is drawn into it by the shader).
 // Mouse and keyboard: while it is open, input.c takes the SDL input away from the game.
-enum { K_CHOICE, K_SLIDER, K_TOGGLE };
+enum { K_CHOICE, K_SLIDER, K_TOGGLE, K_BUTTON, K_SEGMENT, K_HEADER, K_TEXT };   // K_TEXT: the preset name field   // K_HEADER: section title, no value
 typedef struct {
     int tab, kind;
     const wchar_t *en, *pl;
     int *v, lo, hi, step;
     const wchar_t *unitEn, *unitPl;
-    const wchar_t *hintEn, *hintPl;   // one line in the footer while the row is pointed at
+    const wchar_t *hintEn, *hintPl;   // shown in the description card while the row is pointed at
 } Row;
+static int g_actLyrics, g_nameRow;   // button / text rows point at an int of their own
+#define HEAD(tab, en, pl) { tab, K_HEADER, en, pl, NULL, 0, 0, 0, NULL, NULL, NULL, NULL }
 static const Row ROWS[] = {
+    HEAD(0, L"Lyrics", L"Tekst"),
     { 0, K_CHOICE, L"Show lyrics", L"Pokazuj tekst", &S.mode, 0, MODE_COUNT - 1, 1, NULL, NULL,
       L"Where the lyrics show: in the sky, around you, on the screen, or not at all.",
       L"Gdzie pokazywać tekst: na niebie, przy graczu, na ekranie albo wcale." },
     { 0, K_SLIDER, L"Timing (+ = earlier)", L"Synchronizacja (+ = wcześniej)", &S.offsetMs, -5000, 5000, 50, L" ms", L" ms",
-      L"Move the lyrics earlier (+) or later (−) when they do not match the song.",
-      L"Przesuń tekst wcześniej (+) albo później (−), gdy nie zgadza się z piosenką." },
+      L"Move the lyrics earlier (+) or later (−) when they do not match the song. Used for every song.",
+      L"Przesuń tekst wcześniej (+) albo później (−), gdy nie zgadza się z piosenką. Dla każdej piosenki." },
+    { 0, K_SLIDER, L"This song only", L"Tylko ta piosenka", &g_songOff, -5000, 5000, 50, L" ms", L" ms",
+      L"Extra timing for the song playing now. It is remembered and comes back every time this song plays. Added to Timing.",
+      L"Dodatkowe przesunięcie dla piosenki, która teraz gra. Zostaje zapamiętane i wraca, gdy ta piosenka zagra znowu. Dodawane do synchronizacji." },
     { 0, K_TOGGLE, L"In the main menu and loading", L"W menu głównym i przy wczytywaniu", &S.lobby, 0, 1, 1, NULL, NULL,
       L"Shows the lyrics outside a world too: main menu, loading screens.",
       L"Pokazuje tekst także poza światem: w menu głównym i na ekranach wczytywania." },
     { 0, K_CHOICE, L"Look in the menu", L"Wygląd w menu", &S.lobbyLook, 0, LOBBY_COUNT - 1, 1, NULL, NULL,
       L"How the lyrics look in the main menu and while loading.",
       L"Jak wygląda tekst w menu głównym i podczas wczytywania." },
-    { 1, K_CHOICE, L"Preset", L"Preset", &S.preset, 0, PRESET_COUNT - 1, 1, NULL, NULL,
-      L"Ready-made looks: style, colours, next line, background and brightness in one click.",
-      L"Gotowe wyglądy: styl, kolory, następna linijka, tło i jasność jednym kliknięciem." },
+    HEAD(0, L"Own lyrics", L"Własne teksty"),
+    { 0, K_BUTTON, L"My lyrics folder", L"Folder z moimi tekstami", &g_actLyrics, 0, 0, 0, NULL, NULL,
+      L"Opens the folder for your own .lrc files. Name them \"Artist - Title.lrc\": they are used before any website.",
+      L"Otwiera folder na własne pliki .lrc. Nazwij je „Wykonawca - Tytuł.lrc”: mają pierwszeństwo przed stronami." },
+    HEAD(0, L"SkyLyrics", L"SkyLyrics"),
+    { 0, K_SEGMENT, L"Updates", L"Aktualizacje", &S.updates, 0, UPDATE_COUNT - 1, 1, NULL, NULL,
+      L"Looks for a new SkyLyrics on GitHub when the game starts. Tell me: a note in the game. Install: checked, installed, and used from the next start.",
+      L"Szuka nowego SkyLyrics na GitHubie przy starcie gry. Powiedz: informacja w grze. Instaluj: sprawdza, instaluje i działa od następnego startu." },
+
+    HEAD(1, L"Presets", L"Presety"),
+    { 1, K_CHOICE, L"Preset", L"Preset", &g_pick, 0, MYPRESET_COUNT + PRESET_COUNT - 2, 1, NULL, NULL,
+      L"My presets 1-5 are the ones you saved yourself: they bring back all your settings. Below them are ready-made looks that change only the look. Change anything by hand and the list shows \"Your changes\" until you save them.",
+      L"Moje presety 1-5 to te, które zapisałeś sam: przywracają wszystkie twoje ustawienia. Pod nimi są gotowe wyglądy, które zmieniają tylko wygląd. Gdy coś zmienisz ręcznie, lista pokazuje „Twoje zmiany”, dopóki ich nie zapiszesz." },
+    { 1, K_TEXT, L"Preset name", L"Nazwa presetu", &g_nameRow, 0, 0, 0, NULL, NULL,
+      L"Type a name, then click a number below to save under it. While one of your presets is picked, type a new name and press Enter to rename it.",
+      L"Wpisz nazwę, potem kliknij numer poniżej, aby zapisać pod nią. Gdy wybrany jest jeden z twoich presetów, wpisz nową nazwę i naciśnij Enter, aby zmienić mu nazwę." },
+    { 1, K_SEGMENT, L"Save as my preset", L"Zapisz jako mój preset", &g_saveTo, 0, MYPRESET_COUNT - 1, 1, NULL, NULL,
+      L"Click a number to save everything you have set now as that preset. Grey numbers are empty; a bright one is replaced. Then pick it any time from the Preset list above.",
+      L"Kliknij numer, aby zapisać wszystko, co teraz masz ustawione, jako ten preset. Szare numery są puste, jasny zostanie zastąpiony. Potem wybierzesz go w każdej chwili z listy Preset powyżej." },
+    HEAD(1, L"Text", L"Tekst"),
     { 1, K_CHOICE, L"Style", L"Styl", &S.style, 0, STYLE_COUNT - 1, 1, NULL, NULL,
       L"How the line appears and moves.", L"Jak linijka się pojawia i porusza." },
     { 1, K_CHOICE, L"Colours", L"Kolory", &S.palette, 0, PALETTE_COUNT, 1, NULL, NULL,
-      L"Main and accent colour of the text.", L"Główny i dodatkowy kolor tekstu." },
+      L"Main and accent colour of the text. The last one takes them from the album cover.",
+      L"Główny i dodatkowy kolor tekstu. Ostatni bierze je z okładki albumu." },
     { 1, K_CHOICE, L"Font", L"Czcionka", &S.fontId, 0, FONT_COUNT - 1, 1, NULL, NULL,
       L"Typeface of the lyrics.", L"Krój pisma tekstu piosenki." },
     { 1, K_CHOICE, L"Weight", L"Grubość", &S.fontWeight, 0, WEIGHT_COUNT - 1, 1, NULL, NULL,
@@ -1156,42 +1279,37 @@ static const Row ROWS[] = {
     { 1, K_CHOICE, L"Long lines", L"Długie linijki", &S.wrap, 0, WRAP_COUNT - 1, 1, NULL, NULL,
       L"Rows under each other for long lines. Word styles keep one row, smaller.",
       L"Wiersze jeden pod drugim dla długich linijek. Style słów: jeden wiersz, mniejszy." },
-    { 1, K_CHOICE, L"Particles", L"Cząsteczki", &S.particles, 0, PARTS_COUNT - 1, 1, NULL, NULL,
-      L"Little notes and stars float up around the text.",
-      L"Małe nutki i gwiazdki unoszą się wokół tekstu." },
+    { 1, K_SLIDER, L"Brightness", L"Jasność", &S.skyBrightness, 25, 400, 5, L"%", L"%",
+      L"Text brightness in the sky and around you (not on the screen).",
+      L"Jasność tekstu na niebie i przy graczu (nie dotyczy ekranu)." },
+    HEAD(1, L"Extras", L"Dodatki"),
     { 1, K_TOGGLE, L"Next line below", L"Następna linijka pod spodem", &S.nextLine, 0, 1, 1, NULL, NULL,
       L"Shows the upcoming line, smaller, under the current one.", L"Pokazuje kolejną linijkę, mniejszą, pod obecną." },
+    { 1, K_CHOICE, L"Particles", L"Cząsteczki", &S.particles, 0, PARTS_COUNT - 1, 1, NULL, NULL,
+      L"Little notes, stars, hearts, sparkles, confetti or snow around the text.",
+      L"Małe nutki, gwiazdki, serduszka, iskierki, konfetti albo śnieg wokół tekstu." },
+    { 1, K_SLIDER, L"Pulse with the music", L"Puls w rytm muzyki", &S.pulse, 0, 100, 5, L"%", L"%",
+      L"Text and particles pulse with the sound of your PC (Windows). Only the loudness is read, nothing is recorded. 0 = off.",
+      L"Tekst i cząsteczki pulsują w rytm dźwięku z komputera (Windows). Czytana jest tylko głośność, nic nie jest nagrywane. 0 = wył." },
+    HEAD(1, L"Background", L"Tło"),
     { 1, K_TOGGLE, L"Background behind the text", L"Tło za tekstem", &S.background, 0, 1, 1, NULL, NULL,
       L"A dark rounded box behind the text, easier to read on a bright sky.",
       L"Ciemny, zaokrąglony prostokąt za tekstem, czytelniejszy na jasnym niebie." },
     { 1, K_SLIDER, L"Background opacity", L"Krycie tła", &S.bgOpacity, 10, 90, 5, L"%", L"%",
       L"How dark the box behind the text is.", L"Jak ciemny jest prostokąt za tekstem." },
-    { 1, K_SLIDER, L"Brightness", L"Jasność", &S.skyBrightness, 25, 400, 5, L"%", L"%",
-      L"Text brightness in the sky and around you (not on the screen).",
-      L"Jasność tekstu na niebie i przy graczu (nie dotyczy ekranu)." },
+
+    HEAD(2, L"In the sky", L"Na niebie"),
     { 2, K_SLIDER, L"Size", L"Rozmiar", &S.skySize, 25, 300, 5, L"%", L"%",
       L"Size of the text in the sky.", L"Wielkość tekstu na niebie." },
     { 2, K_SLIDER, L"Height above the horizon", L"Wysokość nad horyzontem", &S.skyElevation, 5, 80, 1, L"°", L"°",
       L"How high above the horizon the text hangs.", L"Jak wysoko nad horyzontem wisi tekst." },
+
+    HEAD(3, L"Position", L"Położenie"),
     { 3, K_CHOICE, L"Placement", L"Ustawienie", &S.worldPlace, 0, PLACE_COUNT - 1, 1, NULL, NULL,
       L"Where each new line appears: ahead of you or to the sides.",
       L"Gdzie pojawia się każda nowa linijka: przed tobą albo po bokach." },
     { 3, K_SLIDER, L"Side angle", L"Kąt z boku", &S.worldSpread, 10, 80, 5, L"°", L"°",
       L"How far to the side the lines appear.", L"Jak daleko z boku pojawiają się linijki." },
-    { 3, K_CHOICE, L"Following", L"Podążanie", &S.worldFollow, 0, FOLLOW_COUNT - 1, 1, NULL, NULL,
-      L"How the text follows you. Stays in the world: each line stays where it appeared.",
-      L"Jak tekst za tobą podąża. Zostaje w świecie: linijka zostaje tam, gdzie się pojawiła." },
-    { 3, K_SLIDER, L"Old line stays", L"Stara linijka znika po", &S.worldOld, 0, 10000, 250, L" s", L" s",
-      L"Stays in the world: how long the line before stays, then it fades (0 = at once).",
-      L"Zostaje w świecie: jak długo zostaje poprzednia linijka, potem znika (0 = od razu)." },
-    { 3, K_SLIDER, L"Following speed", L"Szybkość podążania", &S.worldFollowSpeed, 1, 100, 1, L"%", L"%",
-      L"How quickly the text catches up in \"Glides after you\".",
-      L"Jak szybko tekst cię dogania w trybie „Płynie za tobą”." },
-    { 3, K_TOGGLE, L"Keep in view", L"Trzymaj w polu widzenia", &S.worldKeep, 0, 1, 1, NULL, NULL,
-      L"Never lets the text drift far from where you look (not in Stays in the world).",
-      L"Nie pozwala, by tekst uciekł daleko od wzroku (nie w trybie Zostaje w świecie)." },
-    { 3, K_TOGGLE, L"Gentle floating", L"Delikatne unoszenie", &S.worldFloat, 0, 1, 1, NULL, NULL,
-      L"The text bobs gently up and down.", L"Tekst lekko unosi się i opada." },
     { 3, K_SLIDER, L"Distance", L"Odległość", &S.worldDistance, 2, 30, 1, L" blocks", L" bl.",
       L"How far from you the text stands.", L"Jak daleko od ciebie stoi tekst." },
     { 3, K_SLIDER, L"Height (eye level = 0)", L"Wysokość (oczy = 0)", &S.worldHeight, -30, 60, 1, L" blocks", L" bl.",
@@ -1200,10 +1318,29 @@ static const Row ROWS[] = {
       L"Size of the text around you.", L"Wielkość tekstu przy graczu." },
     { 3, K_TOGGLE, L"Visible through walls", L"Widoczny przez ściany", &S.worldWalls, 0, 1, 1, NULL, NULL,
       L"Shows the text even when blocks are in the way.", L"Pokazuje tekst, nawet gdy zasłaniają go bloki." },
+    HEAD(3, L"Movement", L"Ruch"),
+    { 3, K_CHOICE, L"Following", L"Podążanie", &S.worldFollow, 0, FOLLOW_COUNT - 1, 1, NULL, NULL,
+      L"How the text follows you. Stays in the world: each line stays where it appeared and you can walk past it.",
+      L"Jak tekst za tobą podąża. Zostaje w świecie: linijka zostaje tam, gdzie się pojawiła, i możesz ją minąć." },
+    { 3, K_SLIDER, L"Following speed", L"Szybkość podążania", &S.worldFollowSpeed, 1, 100, 1, L"%", L"%",
+      L"How quickly the text catches up in \"Glides after you\".",
+      L"Jak szybko tekst cię dogania w trybie „Płynie za tobą”." },
+    { 3, K_SLIDER, L"Old line stays", L"Stara linijka znika po", &S.worldOld, 0, 10000, 250, L" s", L" s",
+      L"Stays in the world: how long the line before stays, then it fades (0 = at once).",
+      L"Zostaje w świecie: jak długo zostaje poprzednia linijka, potem znika (0 = od razu)." },
+    { 3, K_TOGGLE, L"Keep in view", L"Trzymaj w polu widzenia", &S.worldKeep, 0, 1, 1, NULL, NULL,
+      L"Never lets the text drift far from where you look (not in Stays in the world).",
+      L"Nie pozwala, by tekst uciekł daleko od wzroku (nie w trybie Zostaje w świecie)." },
+    { 3, K_TOGGLE, L"Gentle floating", L"Delikatne unoszenie", &S.worldFloat, 0, 1, 1, NULL, NULL,
+      L"The text bobs gently up and down.", L"Tekst lekko unosi się i opada." },
+
+    HEAD(4, L"On the screen", L"Na ekranie"),
     { 4, K_SLIDER, L"Size", L"Rozmiar", &S.screenSize, 25, 300, 5, L"%", L"%",
       L"Size of the text on the screen.", L"Wielkość tekstu na ekranie." },
     { 4, K_SLIDER, L"Position from the top", L"Pozycja od góry", &S.screenY, 5, 95, 1, L"%", L"%",
       L"How far down the screen the text sits.", L"Jak nisko na ekranie jest tekst." },
+
+    HEAD(5, L"Panel", L"Panel"),
     { 5, K_TOGGLE, L"Show what is playing", L"Pokazuj, co gra", &S.widget, 0, 1, 1, NULL, NULL,
       L"A small panel with the cover, title and artist of the song.",
       L"Mały panel z okładką, tytułem i wykonawcą piosenki." },
@@ -1225,6 +1362,12 @@ static const Row ROWS[] = {
 #define TAB_COUNT 6
 static const wchar_t *TAB_EN[TAB_COUNT] = { L"General", L"Look", L"Sky", L"Around you", L"Screen", L"Now playing" };
 static const wchar_t *TAB_PL[TAB_COUNT] = { L"Ogólne", L"Wygląd", L"Niebo", L"Przy graczu", L"Ekran", L"Teraz gra" };
+// Each tab has its colour (tile rim, name, section titles) and a Segoe MDL2 glyph.
+static const COLORREF TABCOL[TAB_COUNT] = { RGB(230, 181, 102), RGB(232, 143, 176), RGB(127, 182, 232),
+    RGB(127, 209, 168), RGB(179, 157, 219), RGB(240, 163, 94) };
+static const wchar_t *TAB_ICON[TAB_COUNT] = { L"\xE713", L"\xE790", L"\xE753", L"\xE707", L"\xE7F4", L"\xE8D6" };
+static const wchar_t *UPDATE_SHORT_EN[UPDATE_COUNT] = { L"Off", L"Tell me", L"Install" };
+static const wchar_t *UPDATE_SHORT_PL[UPDATE_COUNT] = { L"Wył.", L"Powiedz", L"Instaluj" };
 static const wchar_t *CORNER_EN[5] = { L"Top left", L"Top right", L"Bottom left", L"Bottom right", L"Your spot (dragged)" };
 static const wchar_t *CORNER_PL[5] = { L"Lewy górny róg", L"Prawy górny róg", L"Lewy dolny róg", L"Prawy dolny róg", L"Własne (przeciągnięte)" };
 
@@ -1232,6 +1375,7 @@ static int g_menuTab;                  // g_menuSel: -1 = tab bar, else index in
 static wchar_t g_search[40];
 static bool g_searchFocus, g_dragWin;
 static int g_scroll, g_hover = -1, g_dragRow = -1;
+static int g_drop = -1, g_dropTop, g_dropHi;   // open drop-down: shown item, first visible option, pointed option
 static int g_tabX0[TAB_COUNT], g_tabX1[TAB_COUNT];
 static float g_menuPX = -1, g_menuPY = -1;   // top-left in pixels, -1 = default place
 static float g_mX0, g_mY0, g_mScale = 1;     // where the menu was drawn last frame
@@ -1259,9 +1403,9 @@ static int menu_items(const Row **out)
     int n = 0;
     for (int i = 0; i < ROW_COUNT; i++) {
         const Row *r = &ROWS[i];
-        bool ok = !g_search[0] ? r->tab == g_menuTab :
+        bool ok = !g_search[0] ? r->tab == g_menuTab : r->kind != K_HEADER && (
             contains_ci(r->pl, g_search) || contains_ci(r->en, g_search) ||
-            contains_ci(TAB_PL[r->tab], g_search) || contains_ci(TAB_EN[r->tab], g_search);
+            contains_ci(TAB_PL[r->tab], g_search) || contains_ci(TAB_EN[r->tab], g_search));
         if (ok) out[n++] = r;
     }
     return n;
@@ -1277,16 +1421,26 @@ static void row_value(const Row *r, wchar_t *out, int cap)
     else if (r->v == &S.fontId) _snwprintf(out, cap, L"%ls", FONTS[v]);
     else if (r->v == &S.fontWeight) _snwprintf(out, cap, L"%ls", TR(WEIGHT_EN, WEIGHT_PL)[v]);
     else if (r->v == &S.lobbyLook) _snwprintf(out, cap, L"%ls", TR(LOBBY_EN, LOBBY_PL)[v]);
+    else if (r->v == &S.updates) _snwprintf(out, cap, L"%ls", TR(UPDATE_EN, UPDATE_PL)[v]);
     else if (r->v == &S.widgetStyle) _snwprintf(out, cap, L"%ls", TR(WSTYLE_EN, WSTYLE_PL)[v]);
     else if (r->v == &S.worldPlace) _snwprintf(out, cap, L"%ls", TR(PLACE_EN, PLACE_PL)[v]);
     else if (r->v == &S.worldFollow) _snwprintf(out, cap, L"%ls", TR(FOLLOW_EN, FOLLOW_PL)[v]);
     else if (r->v == &S.wrap) _snwprintf(out, cap, L"%ls", TR(WRAP_EN, WRAP_PL)[v]);
     else if (r->v == &S.particles) _snwprintf(out, cap, L"%ls", TR(PARTS_EN, PARTS_PL)[v]);
-    else if (r->v == &S.preset) _snwprintf(out, cap, L"%ls", TR(PRESET_EN, PRESET_PL)[v]);
+    else if (r->v == &g_pick) {
+        if (v < 0) _snwprintf(out, cap, L"%ls", TR(L"Your changes (not saved)", L"Twoje zmiany (niezapisane)"));
+        else if (v < MYPRESET_COUNT)
+        {
+            if (g_slotUsed[v] && g_presetName[v][0]) _snwprintf(out, cap, L"%d · %ls", v + 1, g_presetName[v]);
+            else _snwprintf(out, cap, g_slotUsed[v] ? TR(L"My preset %d", L"Mój preset %d") : TR(L"My preset %d  (empty)", L"Mój preset %d  (pusty)"), v + 1);
+        }
+        else _snwprintf(out, cap, L"%ls", TR(PRESET_EN, PRESET_PL)[v - MYPRESET_COUNT + 1]);
+    }
     else if (r->kind == K_TOGGLE) _snwprintf(out, cap, L"%ls", v ? TR(L"On", L"Wł.") : TR(L"Off", L"Wył."));
     else if (r->v == &S.worldHeight) _snwprintf(out, cap, L"%+.1f%ls", v / 10.0, TR(r->unitEn, r->unitPl));
     else if (r->v == &S.worldOld) _snwprintf(out, cap, L"%d%ls%02d s", v / 1000, TR(L".", L","), (v % 1000) / 10);
-    else if (r->v == &S.offsetMs) _snwprintf(out, cap, L"%+d%ls", v, TR(r->unitEn, r->unitPl));
+    else if (r->v == &S.offsetMs || r->v == &g_songOff) _snwprintf(out, cap, L"%+d%ls", v, TR(r->unitEn, r->unitPl));
+    else if (r->v == &g_actLyrics) _snwprintf(out, cap, L"%ls", TR(L"Open", L"Otwórz"));
     else _snwprintf(out, cap, L"%d%ls", v, TR(r->unitEn, r->unitPl));
     out[cap - 1] = 0;
 }
@@ -1302,22 +1456,139 @@ static void font_reset(void)
     g_shownIdx = -2;
 }
 
+// "This song only": kept in song-timing.ini, one key per track ("Artist – Title" hashed).
+static void song_flush(void)
+{
+    if (!g_songDirty || !g_songKey[0]) return;
+    g_songDirty = false;
+    wchar_t v[16];
+    _snwprintf(v, 16, L"%d", g_songOff);
+    v[15] = 0;
+    WritePrivateProfileStringW(L"SongTiming", g_songKey, v, g_songIni);
+}
+
+static void song_track(const wchar_t *track)   // when the track may have changed (rare, not per frame)
+{
+    wchar_t key[12] = L"";
+    if (track[0]) {
+        unsigned h = 2166136261u;
+        for (const wchar_t *c = track; *c; c++) { h ^= (unsigned)*c; h *= 16777619u; }
+        _snwprintf(key, 12, L"s%08x", h);
+        key[11] = 0;
+    }
+    if (!wcscmp(key, g_songKey)) return;
+    song_flush();
+    wcscpy(g_songKey, key);
+    g_songOff = 0;
+    if (key[0]) {
+        wchar_t s[24];
+        GetPrivateProfileStringW(L"SongTiming", key, L"0", s, 24, g_songIni);
+        g_songOff = clampi((int)wcstol(s, NULL, 10), -5000, 5000);
+    }
+}
+
+static void toast(const wchar_t *text, double now);
+
+static void my_preset_save(int slot)
+{
+    wchar_t dir[MAX_PATH], keep[MAX_PATH];
+    _snwprintf(dir, MAX_PATH, L"%ls" SL_SEP L"presets", g_dir);
+    dir[MAX_PATH - 1] = 0;
+    make_dir(dir);
+    wcscpy(keep, g_ini);
+    my_preset_path(g_ini, slot);
+    settings_save();   // the same keys as settings.ini, into the preset file
+    wcscpy(g_ini, keep);
+    g_slotUsed[slot] = my_preset_exists(slot);
+}
+
+static void my_preset_name(int slot, const wchar_t *name)
+{
+    wchar_t path[MAX_PATH];
+    my_preset_path(path, slot);
+    wcsncpy(g_presetName[slot], name, NAME_MAX);
+    g_presetName[slot][NAME_MAX] = 0;
+    WritePrivateProfileStringW(L"SkyLyrics", L"PresetName", g_presetName[slot], path);
+}
+
+static bool my_preset_load(int slot)
+{
+    wchar_t keep[MAX_PATH], path[MAX_PATH];
+    my_preset_path(path, slot);
+    if (!file_exists(path)) return false;
+    int updates = S.updates;   // the update choice is not a look: it stays
+    wcscpy(keep, g_ini);
+    wcscpy(g_ini, path);
+    settings_read();
+    wcscpy(g_ini, keep);
+    S.updates = updates;
+    settings_save();
+    font_reset();
+    g_ancOk = g_prevOk = false;
+    return true;
+}
+
+
+static void row_action(const Row *r, double now)
+{
+    (void)now;
+    if (r->v == &g_actLyrics) {
+        wchar_t dir[MAX_PATH];
+        _snwprintf(dir, MAX_PATH, L"%ls" SL_SEP L"my-lyrics", g_dir);
+        dir[MAX_PATH - 1] = 0;
+        make_dir(dir);
+        np_open_url(dir);
+    }
+}
+
 // Choosing a preset puts its look on; changing a look row by hand makes it "own settings".
 static void row_changed(const Row *r)
 {
-    if (r->v == &S.preset) {
+    wchar_t m[96];
+    if (r->v == &g_saveTo) {   // save everything as my preset N
+        int i = g_saveTo;
+        g_saveTo = -1;
+        if (i < 0) return;
+        g_pick = i;
+        g_nameFocus = false;
+        my_preset_save(i);
+        my_preset_name(i, g_nameBuf);
+        if (g_nameBuf[0]) _snwprintf(m, 96, TR(L"Saved as %d · %ls", L"Zapisano jako %d · %ls"), i + 1, g_nameBuf);
+        else _snwprintf(m, 96, TR(L"Saved as my preset %d", L"Zapisano jako mój preset %d"), i + 1);
+        m[95] = 0;
+        toast(m, g_lastMs);
+        return;
+    }
+    if (r->v == &g_pick && g_pick >= 0 && g_pick < MYPRESET_COUNT) {   // my preset: all settings back
+        int i = g_pick;
+        if (my_preset_load(i)) _snwprintf(m, 96, TR(L"My preset %d is on", L"Mój preset %d włączony"), i + 1);
+        else _snwprintf(m, 96, TR(L"My preset %d is empty: save it first below", L"Mój preset %d jest pusty: najpierw zapisz go niżej"), i + 1);
+        g_pick = g_slotUsed[i] ? i : -1;
+        if (g_pick >= 0) wcscpy(g_nameBuf, g_presetName[i]);
+        m[95] = 0;
+        toast(m, g_lastMs);
+        return;
+    }
+    if (r->v == &g_pick) {   // ready-made look: only the look changes
+        if (g_pick < 0) return;
+        S.preset = g_pick - MYPRESET_COUNT + 1;
         const int *p = PRESETS[S.preset];
-        if (!S.preset) return;
         S.style = p[0]; S.palette = p[1]; S.nextLine = p[2]; S.background = p[3]; S.bgOpacity = p[4]; S.skyBrightness = p[5];
         S.fontId = p[6]; S.fontWeight = p[7]; S.caps = p[8];
         font_reset();
-    } else if (r->v == &S.worldFollow || r->v == &S.worldDistance || r->v == &S.worldHeight ||
+        return;
+    }
+    if (r->v == &g_nameRow) return;
+    if (r->v != &g_songOff && r->v != &S.offsetMs && r->v != &S.updates) g_pick = -1;   // changed by hand
+    if (r->v == &S.worldFollow || r->v == &S.worldDistance || r->v == &S.worldHeight ||
                r->v == &S.worldPlace || r->v == &S.worldSpread) {
         g_ancOk = false;   // "Stays in the world": placed again where you look now
         if (r->v == &S.worldFollow) g_prevOk = false;
     } else if (r->v == &S.wrap) {
         g_shownIdx = -2;   // draw the line again
-    } else if (r->tab == 1 && r->v != &S.particles) {
+    } else if (r->v == &g_songOff) {
+        if (g_songKey[0]) g_songDirty = true; else g_songOff = 0;   // nothing playing: nothing to remember
+    } else if (r->tab == 1 && r->v != &S.particles && r->v != &S.pulse) {
         S.preset = 0;
         if (r->v == &S.fontId || r->v == &S.fontWeight || r->v == &S.caps || r->v == &S.style) font_reset();
     }
@@ -1432,24 +1703,109 @@ static void ui_text(HFONT f, const wchar_t *t, float x0, float y0, float x1, flo
 }
 
 // Fonts follow the scale (re-made only when it changes).
-static HFONT F_TITLE, F_ROW, F_ROWB, F_SMALL, F_SMALLB, F_TAB, F_TABB, F_ICON, F_ICONS;
+static HFONT F_TITLE, F_ROW, F_ROWB, F_SMALL, F_SMALLB, F_TAB, F_TABB, F_HEAD, F_ICON, F_ICONS, F_ICONT;
 static float g_fontScale;
 
 static void ui_fonts(float s)
 {
     if (s == g_fontScale) return;
-    HFONT *all[] = { &F_TITLE, &F_ROW, &F_ROWB, &F_SMALL, &F_SMALLB, &F_TAB, &F_TABB, &F_ICON, &F_ICONS };
-    for (int i = 0; i < 9; i++) if (*all[i]) DeleteObject(*all[i]);
-    F_TITLE = font((int)(30 * s + 0.5f), FW_BOLD, L"Segoe UI");
-    F_ROW = font((int)(19 * s + 0.5f), FW_SEMIBOLD, L"Segoe UI");
-    F_ROWB = font((int)(19 * s + 0.5f), FW_BOLD, L"Segoe UI");
-    F_SMALL = font((int)(15 * s + 0.5f), FW_NORMAL, L"Segoe UI");
-    F_SMALLB = font((int)(14 * s + 0.5f), FW_BOLD, L"Segoe UI");
-    F_TAB = font((int)(17 * s + 0.5f), FW_SEMIBOLD, L"Segoe UI");
-    F_TABB = font((int)(17 * s + 0.5f), FW_BOLD, L"Segoe UI");
-    F_ICON = font((int)(16 * s + 0.5f), FW_NORMAL, L"Segoe MDL2 Assets");
+    HFONT *all[] = { &F_TITLE, &F_ROW, &F_ROWB, &F_SMALL, &F_SMALLB, &F_TAB, &F_TABB, &F_HEAD, &F_ICON, &F_ICONS, &F_ICONT };
+    for (int i = 0; i < 11; i++) if (*all[i]) DeleteObject(*all[i]);
+    F_TITLE = font((int)(24 * s + 0.5f), FW_SEMIBOLD, L"Segoe UI");
+    F_ROW = font((int)(16 * s + 0.5f), FW_SEMIBOLD, L"Segoe UI");
+    F_ROWB = font((int)(16 * s + 0.5f), FW_BOLD, L"Segoe UI");
+    F_SMALL = font((int)(14 * s + 0.5f), FW_NORMAL, L"Segoe UI");
+    F_SMALLB = font((int)(14 * s + 0.5f), FW_SEMIBOLD, L"Segoe UI");
+    F_TAB = font((int)(14 * s + 0.5f), FW_SEMIBOLD, L"Segoe UI");
+    F_TABB = font((int)(14 * s + 0.5f), FW_BOLD, L"Segoe UI");
+    F_HEAD = font((int)(14 * s + 0.5f), FW_BOLD, L"Segoe UI");
+    F_ICON = font((int)(17 * s + 0.5f), FW_NORMAL, L"Segoe MDL2 Assets");
     F_ICONS = font((int)(12 * s + 0.5f), FW_NORMAL, L"Segoe MDL2 Assets");
+    F_ICONT = font((int)(20 * s + 0.5f), FW_NORMAL, L"Segoe MDL2 Assets");
     g_fontScale = s;
+}
+
+// Text broken into lines of whole words inside a box (own wrap: works the same on Linux).
+static void ui_wrap(HFONT f, const wchar_t *t, float x0, float y0, float x1, float y1, COLORREF col, int a)
+{
+    SIZE e = { 0, 0 };
+    SelectObject(g_uiCanvas.dc, f);
+    GetTextExtentPoint32W(g_uiCanvas.dc, L"Ag", 2, &e);
+    float lh = e.cy / U.s + 3, y = y0;
+    wchar_t line[256];
+    const wchar_t *p = t;
+    while (*p && y + lh <= y1 + 0.5f) {
+        int n = 0, fit = 0;   // longest run of whole words that fits the width
+        for (;;) {
+            int m = n;
+            while (p[m] == L' ') m++;
+            while (p[m] && p[m] != L' ') m++;
+            if (m == n || m > 255) break;
+            wcsncpy(line, p, m);
+            line[m] = 0;
+            if (fit && ui_textw(f, line) > x1 - x0) break;
+            fit = n = m;
+            if (!p[m]) break;
+        }
+        if (!fit) break;
+        wcsncpy(line, p, fit);
+        line[fit] = 0;
+        ui_text(f, line, x0, y, x1, y + lh, col, a, 0);
+        p += fit;
+        while (*p == L' ') p++;
+        y += lh;
+    }
+}
+
+static void seg_label(const Row *r, int i, wchar_t *out, int cap)
+{
+    if (r->v == &S.updates) _snwprintf(out, cap, L"%ls", TR(UPDATE_SHORT_EN, UPDATE_SHORT_PL)[i]);
+    else _snwprintf(out, cap, L"%d", i + 1);
+    out[cap - 1] = 0;
+}
+
+// ---- drop-down list of a choice row
+#define OPT_H 32
+#define DROP_VIS 8
+
+static void choice_label(const Row *r, int v, wchar_t *out, int cap)
+{
+    if (r->v == &S.style) { _snwprintf(out, cap, L"%ls", TR(STYLE_EN, STYLE_PL)[v]); out[cap - 1] = 0; return; }
+    int keep = *r->v;   // row_value reads the row's own int
+    *r->v = v;
+    row_value(r, out, cap);
+    *r->v = keep;
+}
+
+// Under the row, or above it when it would leave the window (menu units).
+static int drop_box(const Row *r, int at, float *x0, float *y0, float *x1, float *y1)
+{
+    int cnt = r->hi - r->lo + 1, vis = cnt < DROP_VIS ? cnt : DROP_VIS;
+    float h = vis * OPT_H + 8, ry0 = LIST_Y + at * ROW_H - g_scroll, ry1 = ry0 + ROW_H - 4;
+    *y0 = ry1 + 4 + h <= MENU_H - 8 ? ry1 + 4 : ry0 - 4 - h;
+    if (*y0 < 8) *y0 = 8;
+    *y1 = *y0 + h;
+    *x0 = CTRL_X0;
+    *x1 = CTRL_X1;
+    return vis;
+}
+
+static void drop_open(const Row *r, int at)
+{
+    int cnt = r->hi - r->lo + 1, vis = cnt < DROP_VIS ? cnt : DROP_VIS;
+    g_drop = at;
+    g_dropHi = clampi(*r->v - r->lo, 0, cnt - 1);
+    g_dropTop = clampi(g_dropHi - vis / 2, 0, cnt - vis);
+}
+
+static void drop_pick(const Row *r, int o, double now)
+{
+    g_drop = -1;
+    if (*r->v == r->lo + o) return;
+    int oldStyle = S.style;
+    *r->v = r->lo + o;
+    row_changed(r);
+    if (S.style != oldStyle) g_fadeStart = now;   // replay entry effects of the new style
 }
 
 static void menu_render(float s)
@@ -1457,141 +1813,222 @@ static void menu_render(float s)
     if (!g_ready || !canvas_init(&g_uiCanvas, UI_MAX_W, UI_MAX_H)) return;
     ui_fonts(s);
     ui_begin((int)(MENU_W * s + 0.5f), (int)(MENU_H * s + 0.5f), s);
-    const COLORREF GOLD = RGB(242, 192, 102), INK = RGB(30, 21, 12), WHITE = RGB(255, 255, 255),
-        TEXT = RGB(238, 230, 218), SUB = RGB(166, 154, 138), WARM = RGB(255, 214, 150);
+    const COLORREF GOLD = RGB(230, 181, 102), INK = RGB(36, 26, 16), WHITE = RGB(255, 255, 255), BLACK = RGB(0, 0, 0),
+        TEXT = RGB(244, 236, 222), SUB = RGB(186, 174, 158), MUTED = RGB(140, 130, 118), WARM = RGB(255, 214, 150);
 
-    // Window
-    ui_rect(0, 0, MENU_W, MENU_H, 22, 0, RGB(18, 15, 13), 240);
-    ui_rect(0, 0, MENU_W, MENU_H, 22, 1.2f, WARM, 54);
+    // Window: warm glass, the game shows through
+    ui_rect(0, 0, MENU_W, MENU_H, 20, 0, RGB(26, 20, 16), 200);
+    ui_rect(0, 0, MENU_W, MENU_H, 20, 1.2f, WARM, 46);
 
-    // Title + version pill
-    ui_text(F_TITLE, L"SkyLyrics", MENU_PAD, 12, 260, 52, GOLD, 255, DT_VCENTER);
-    float vx = MENU_PAD + ui_textw(F_TITLE, L"SkyLyrics") + 10, vw = ui_textw(F_SMALLB, L"v" SL_VERSION) + 16;
-    ui_rect(vx, 23, vx + vw, 43, 10, 0, WHITE, 20);
-    ui_text(F_SMALLB, L"v" SL_VERSION, vx, 23, vx + vw, 43, SUB, 255, DT_CENTER | DT_VCENTER);
-
-    // Search field + close button
+    // Header: emblem, name, search, help, close
+    ui_rect(MENU_PAD, HDR_Y0, MENU_PAD + 44, HDR_Y1, 12, 0, GOLD, 255);
+    ui_text(F_ICONT, L"\xEC4F", MENU_PAD, HDR_Y0, MENU_PAD + 44, HDR_Y1, INK, 255, DT_CENTER | DT_VCENTER);
+    ui_text(F_TITLE, L"SkyLyrics", MENU_PAD + 58, HDR_Y0 - 3, SEARCH_X0 - 12, HDR_Y0 + 27, TEXT, 255, DT_VCENTER);
+    ui_text(F_SMALL, TR(L"Lyrics in the sky  ·  v" SL_VERSION, L"Tekst piosenek na niebie  ·  v" SL_VERSION),
+        MENU_PAD + 58, HDR_Y0 + 25, SEARCH_X0 - 12, HDR_Y1, SUB, 255, DT_VCENTER);
     bool f = g_searchFocus;
-    ui_rect(SEARCH_X0, 14, CLOSE_X0 - 10, 50, 12, 0, WHITE, f ? 26 : 15);
-    if (f) ui_rect(SEARCH_X0, 14, CLOSE_X0 - 10, 50, 12, 1.5f, GOLD, 230);
-    ui_text(F_ICON, L"\xE721", SEARCH_X0 + 8, 14, SEARCH_X0 + 38, 50, f ? GOLD : SUB, 255, DT_CENTER | DT_VCENTER);
+    ui_rect(SEARCH_X0, HDR_Y0 + 2, SEARCH_X1, HDR_Y1 - 2, 12, 0, BLACK, f ? 96 : 64);
+    ui_rect(SEARCH_X0, HDR_Y0 + 2, SEARCH_X1, HDR_Y1 - 2, 12, f ? 1.5f : 1.0f, f ? GOLD : WHITE, f ? 230 : 24);
+    ui_text(F_ICON, L"\xE721", SEARCH_X0 + 6, HDR_Y0, SEARCH_X0 + 38, HDR_Y1, f ? GOLD : SUB, 255, DT_CENTER | DT_VCENTER);
     wchar_t field[64];
     if (g_search[0]) _snwprintf(field, 64, f ? L"%ls|" : L"%ls", g_search);
     else _snwprintf(field, 64, L"%ls", f ? L"|" : TR(L"Search settings", L"Szukaj ustawień"));
     field[63] = 0;
-    ui_text(F_ROW, field, SEARCH_X0 + 40, 14, CLOSE_X0 - 22, 50, g_search[0] || f ? WHITE : SUB, 255, DT_VCENTER);
-    ui_rect(CLOSE_X0, 14, MENU_W - MENU_PAD, 50, 12, 0, WHITE, 15);
-    ui_text(F_ICON, L"\xE8BB", CLOSE_X0, 14, MENU_W - MENU_PAD, 50, TEXT, 255, DT_CENTER | DT_VCENTER);
-
-    // Now playing
-    wchar_t track[256];
-    np_track(track, 256);
-    ui_text(F_ROWB, L"♪", MENU_PAD, 56, MENU_PAD + 18, 82, GOLD, 255, DT_VCENTER);
-    ui_text(F_SMALLB, track[0] ? track : TR(L"Nothing is playing", L"Nic nie gra"), MENU_PAD + 22, 56, HELP_X0 - 10, 82,
-        track[0] ? TEXT : SUB, 255, DT_VCENTER);
-    // Where to ask for help: opens the Discord invite in the browser
-    ui_rect(HELP_X0, 57, MENU_W - MENU_PAD, 81, 10, 0, WHITE, 15);
-    ui_rect(HELP_X0, 57, MENU_W - MENU_PAD, 81, 10, 1, GOLD, 120);
-    ui_text(F_SMALLB, TR(L"Help on Discord", L"Pomoc na Discordzie"), HELP_X0, 57, MENU_W - MENU_PAD, 81, GOLD, 255,
+    ui_text(F_ROW, field, SEARCH_X0 + 40, HDR_Y0, SEARCH_X1 - 12, HDR_Y1, g_search[0] || f ? TEXT : MUTED, 255, DT_VCENTER);
+    ui_rect(HELP_X0, HDR_Y0 + 2, HELP_X1, HDR_Y1 - 2, 12, 0, GOLD, 26);
+    ui_rect(HELP_X0, HDR_Y0 + 2, HELP_X1, HDR_Y1 - 2, 12, 1, GOLD, 120);
+    ui_text(F_ICON, L"\xE8BD", HELP_X0 + 10, HDR_Y0, HELP_X0 + 38, HDR_Y1, GOLD, 255, DT_CENTER | DT_VCENTER);
+    ui_text(F_SMALLB, TR(L"Help on Discord", L"Pomoc na Discordzie"), HELP_X0 + 38, HDR_Y0, HELP_X1 - 10, HDR_Y1, GOLD, 255,
         DT_CENTER | DT_VCENTER);
+    float ccx = (CLOSE_X0 + SIDE_X1) / 2.0f, ccy = (HDR_Y0 + HDR_Y1) / 2.0f;
+    ui_rect(ccx - 20, ccy - 20, ccx + 20, ccy + 20, 20, 0, WHITE, 16);
+    ui_text(F_ICONS, L"\xE8BB", ccx - 20, ccy - 20, ccx + 20, ccy + 20, TEXT, 255, DT_CENTER | DT_VCENTER);
 
-    // Tabs: one segmented bar, the open tab is a gold pill
-    ui_rect(MENU_PAD, TAB_Y, MENU_W - MENU_PAD, TAB_Y + TAB_H, 13, 0, WHITE, 12);
-    float lw[TAB_COUNT], total = 0;
-    for (int i = 0; i < TAB_COUNT; i++) { lw[i] = ui_textw(F_TABB, TR(TAB_EN, TAB_PL)[i]); total += lw[i]; }
-    float extra = (MENU_W - 2 * MENU_PAD - 8 - total) / TAB_COUNT, x = MENU_PAD + 4;
+    // Tabs: rounded tiles in their colour, the name under each, the open one lit
     for (int i = 0; i < TAB_COUNT; i++) {
-        float tw = lw[i] + extra;
-        g_tabX0[i] = (int)x; g_tabX1[i] = (int)(x + tw);
+        float x = COL_X0 + i * TAB_SLOT, cx = x + TAB_SLOT / 2.0f, tx0 = cx - 28, tx1 = cx + 28, ty0 = TAB_Y, ty1 = TAB_Y + TILE;
+        g_tabX0[i] = (int)x;
+        g_tabX1[i] = (int)(x + TAB_SLOT);
         bool on = !g_search[0] && i == g_menuTab;
+        COLORREF c = TABCOL[i];
         if (on) {
-            ui_rect(x, TAB_Y + 4, x + tw, TAB_Y + TAB_H - 4, 10, 0, GOLD, 255);
-            if (g_menuSel < 0) ui_rect(x - 2, TAB_Y + 2, x + tw + 2, TAB_Y + TAB_H - 2, 12, 1.5f, WHITE, 200);
+            ui_rect(tx0 - 6, ty0 - 6, tx1 + 6, ty1 + 6, 18, 0, c, 34);
+            ui_rect(tx0, ty0, tx1, ty1, 12, 0, c, 96);
+            ui_rect(tx0, ty0, tx1, ty1, 12, 1.5f, c, 255);
+            if (g_menuSel < 0) ui_rect(tx0 - 3, ty0 - 3, tx1 + 3, ty1 + 3, 15, 1.2f, WHITE, 190);   // keyboard is on the tabs
+        } else {
+            ui_rect(tx0, ty0, tx1, ty1, 12, 0, WHITE, 12);
+            ui_rect(tx0, ty0, tx1, ty1, 12, 1.2f, c, 120);
         }
-        ui_text(on ? F_TABB : F_TAB, TR(TAB_EN, TAB_PL)[i], x, TAB_Y, x + tw, TAB_Y + TAB_H, on ? INK : TEXT, on ? 255 : 210,
+        ui_text(F_ICONT, TAB_ICON[i], tx0, ty0, tx1, ty1, WHITE, on ? 255 : 190, DT_CENTER | DT_VCENTER);
+        ui_text(on ? F_TABB : F_TAB, TR(TAB_EN, TAB_PL)[i], x, ty1 + 4, x + TAB_SLOT, ty1 + 24, c, on ? 255 : 175,
             DT_CENTER | DT_VCENTER);
-        x += tw;
+        if (on) ui_rect(cx - 14, ty1 + 27, cx + 14, ty1 + 30, 1.5f, 0, GOLD, 255);
     }
 
-    // Settings list
+    // Now playing (right of the tabs)
+    wchar_t track[256];
+    np_track(track, 256);
+    ui_rect(SIDE_X0, NP_Y0, SIDE_X1, NP_Y1, 14, 0, BLACK, 70);
+    ui_rect(SIDE_X0, NP_Y0, SIDE_X1, NP_Y1, 14, 1, WHITE, 14);
+    ui_rect(SIDE_X0 + 12, NP_Y0 + 12, SIDE_X0 + 52, NP_Y1 - 12, 10, 0, GOLD, track[0] ? 60 : 24);
+    ui_text(F_ICON, L"\xE8D6", SIDE_X0 + 12, NP_Y0 + 12, SIDE_X0 + 52, NP_Y1 - 12, GOLD, track[0] ? 255 : 130, DT_CENTER | DT_VCENTER);
+    ui_text(F_SMALL, TR(L"Now playing", L"Teraz gra"), SIDE_X0 + 64, NP_Y0 + 10, SIDE_X1 - 14, NP_Y0 + 30, SUB, 255, DT_VCENTER);
+    ui_text(F_ROWB, track[0] ? track : TR(L"Nothing is playing", L"Nic nie gra"), SIDE_X0 + 64, NP_Y0 + 30, SIDE_X1 - 14,
+        NP_Y1 - 8, track[0] ? TEXT : MUTED, 255, DT_VCENTER);
+    ui_rect(COL_X0, LIST_Y - 12.5f, SIDE_X1, LIST_Y - 11.5f, 0, 0, WHITE, 16);
+
+    // Settings list, in sections
     const Row *rows[ROW_COUNT];
     int n = menu_items(rows);
+    COLORREF tc = g_search[0] ? GOLD : TABCOL[g_menuTab];
     ui_clip(LIST_Y, LIST_Y + LIST_H);
-    if (!n) ui_text(F_ROW, TR(L"Nothing matches", L"Brak wyników"), MENU_PAD, LIST_Y, MENU_W - MENU_PAD, LIST_Y + ROW_H, SUB, 255,
+    if (!n) ui_text(F_ROW, TR(L"Nothing matches", L"Brak wyników"), COL_X0, LIST_Y, COL_X1, LIST_Y + ROW_H, MUTED, 255,
         DT_CENTER | DT_VCENTER);
     for (int i = 0; i < n; i++) {
         const Row *r = rows[i];
         float y0 = LIST_Y + i * ROW_H - g_scroll, y1 = y0 + ROW_H - 4, my = (y0 + y1) / 2;
         if (y1 < LIST_Y || y0 > LIST_Y + LIST_H) continue;
+        if (r->kind == K_HEADER) {   // title close to its own rows, a hairline to the right
+            const wchar_t *t = TR(r->en, r->pl);
+            float tw = ui_textw(F_HEAD, t), ty = y0 + 26;
+            ui_text(F_HEAD, t, COL_X0 + 4, ty - 11, COL_X1, ty + 11, tc, 240, DT_VCENTER);
+            ui_rect(COL_X0 + 4 + tw + 12, ty - 0.5f, COL_X1, ty + 0.5f, 0, 0, WHITE, 18);
+            continue;
+        }
         bool on = i == g_menuSel, hover = i == g_hover;
-        if (on || hover) ui_rect(MENU_PAD - 10, y0, MENU_W - MENU_PAD + 10, y1, 12, 0, WHITE, on ? 20 : 10);
-        if (on) ui_rect(MENU_PAD - 10, y0 + 11, MENU_PAD - 6, y1 - 11, 2, 0, GOLD, 255);
-        if (i < n - 1 && !on && !hover && i + 1 != g_menuSel && i + 1 != g_hover)
-            ui_rect(MENU_PAD + 4, y1 + 1.5f, MENU_W - MENU_PAD - 4, y1 + 2.5f, 0, 0, WHITE, 12);
-        float lx = MENU_PAD + 8;
+        if (on || hover) ui_rect(COL_X0, y0, COL_X1, y1, 10, 0, WHITE, on ? 18 : 10);
+        if (on) ui_rect(COL_X0 + 4, y0 + 10, COL_X0 + 7, y1 - 10, 1.5f, 0, GOLD, 255);
+        float lx = COL_X0 + 16;
         if (g_search[0]) {   // results from every tab: "Tab  ›  Label"
             wchar_t pre[48];
             _snwprintf(pre, 48, L"%ls  ›  ", TR(TAB_EN, TAB_PL)[r->tab]);
             pre[47] = 0;
-            ui_text(F_ROW, pre, lx, y0, CTRL_X0 - 14, y1, SUB, 255, DT_VCENTER);
+            ui_text(F_ROW, pre, lx, y0, CTRL_X0 - 12, y1, TABCOL[r->tab], 220, DT_VCENTER);
             lx += ui_textw(F_ROW, pre);
         }
-        ui_text(F_ROW, TR(r->en, r->pl), lx, y0, CTRL_X0 - 14, y1, on ? WHITE : TEXT, 255, DT_VCENTER);
+        ui_text(F_ROW, TR(r->en, r->pl), lx, y0, CTRL_X0 - 12, y1, on ? WHITE : TEXT, 255, DT_VCENTER);
 
         wchar_t v[96];
-        row_value(r, v, 96);
-        float cx1 = MENU_W - MENU_PAD - 4;
+        if (r->kind != K_SEGMENT && r->kind != K_TEXT) row_value(r, v, 96);
         if (r->kind == K_SLIDER) {
             float k = fminf(1.0f, fmaxf(0.0f, (float)(*r->v - r->lo) / (float)(r->hi - r->lo))), kx = CTRL_X0 + k * (TRACK_X1 - CTRL_X0);
-            ui_rect(CTRL_X0, my - 3, TRACK_X1, my + 3, 3, 0, WHITE, 34);
-            ui_rect(CTRL_X0, my - 3, kx, my + 3, 3, 0, GOLD, on || hover ? 255 : 210);
-            if (on || hover) ui_rect(kx - 14, my - 14, kx + 14, my + 14, 14, 0, GOLD, 50);
-            ui_rect(kx - 9, my - 9, kx + 9, my + 9, 9, 0, RGB(252, 248, 242), 255);
-            ui_text(F_ROWB, v, TRACK_X1 + 10, y0, cx1, y1, on ? WHITE : GOLD, 255, DT_RIGHT | DT_VCENTER);
+            ui_rect(CTRL_X0, my - 2.5f, TRACK_X1, my + 2.5f, 2.5f, 0, WHITE, 32);
+            ui_rect(CTRL_X0, my - 2.5f, kx, my + 2.5f, 2.5f, 0, GOLD, on || hover ? 255 : 215);
+            if (on || hover) ui_rect(kx - 13, my - 13, kx + 13, my + 13, 13, 0, GOLD, 46);
+            ui_rect(kx - 8, my - 8, kx + 8, my + 8, 8, 0, RGB(250, 244, 232), 255);
+            ui_text(F_ROWB, v, TRACK_X1 + 8, y0, CTRL_X1, y1, on ? WHITE : GOLD, 255, DT_RIGHT | DT_VCENTER);
         } else if (r->kind == K_TOGGLE) {
             bool v1 = *r->v != 0;
-            float px1 = cx1, px0 = px1 - 48, kx = v1 ? px1 - 13 : px0 + 13;
-            ui_rect(px0, my - 13, px1, my + 13, 13, 0, v1 ? GOLD : WHITE, v1 ? 255 : 38);
+            float px1 = CTRL_X1, px0 = px1 - 48, kx = v1 ? px1 - 13 : px0 + 13;
+            ui_text(F_SMALLB, v, CTRL_X0, y0, px0 - 10, y1, v1 ? GOLD : MUTED, 255, DT_RIGHT | DT_VCENTER);
+            ui_rect(px0, my - 13, px1, my + 13, 13, 0, v1 ? GOLD : WHITE, v1 ? 255 : 34);
             if (!v1 && (on || hover)) ui_rect(px0, my - 13, px1, my + 13, 13, 1.2f, WHITE, 70);
             ui_rect(kx - 10, my - 10, kx + 10, my + 10, 10, 0, v1 ? RGB(255, 252, 246) : RGB(206, 196, 184), 255);
-        } else {
-            ui_rect(CTRL_X0, my - 17, cx1, my + 17, 10, 0, WHITE, on ? 22 : 12);
-            COLORREF ar = on || hover ? GOLD : SUB;
-            ui_text(F_ICONS, L"\xE76B", CTRL_X0, my - 17, CTRL_X0 + 32, my + 17, ar, 255, DT_CENTER | DT_VCENTER);
-            ui_text(F_ICONS, L"\xE76C", cx1 - 32, my - 17, cx1, my + 17, ar, 255, DT_CENTER | DT_VCENTER);
-            ui_text(F_ROWB, v, CTRL_X0 + 32, my - 17, cx1 - 32, my + 17, on ? WHITE : GOLD, 255, DT_CENTER | DT_VCENTER);
+        } else if (r->kind == K_BUTTON) {
+            ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, 0, GOLD, on || hover ? 52 : 28);
+            ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, 1, GOLD, on || hover ? 220 : 130);
+            ui_text(F_ROWB, v, CTRL_X0, my - 16, CTRL_X1, my + 16, on ? WHITE : GOLD, 255, DT_CENTER | DT_VCENTER);
+        } else if (r->kind == K_TEXT) {   // the preset name field
+            bool nf = g_nameFocus;
+            ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, 0, BLACK, nf ? 96 : 64);
+            ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, nf ? 1.5f : 1, nf || on || hover ? GOLD : WHITE, nf ? 230 : on || hover ? 150 : 22);
+            ui_text(F_ICONS, L"\xE70F", CTRL_X0 + 4, my - 16, CTRL_X0 + 32, my + 16, nf ? GOLD : SUB, 255, DT_CENTER | DT_VCENTER);
+            if (g_nameBuf[0] || nf) _snwprintf(v, 96, nf ? L"%ls|" : L"%ls", g_nameBuf);
+            else _snwprintf(v, 96, L"%ls", TR(L"e.g. Evening, Concert", L"np. Wieczór, Koncert"));
+            v[95] = 0;
+            ui_text(F_ROW, v, CTRL_X0 + 34, my - 16, CTRL_X1 - 12, my + 16, g_nameBuf[0] || nf ? TEXT : MUTED, 255, DT_VCENTER);
+        } else if (r->kind == K_SEGMENT) {   // every choice visible, the chosen one filled
+            int cnt = r->hi - r->lo + 1;
+            float sw = (CTRL_X1 - CTRL_X0) / (float)cnt;
+            ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, 0, BLACK, 64);
+            ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, 1, WHITE, on || hover ? 44 : 22);
+            for (int k = 0; k < cnt; k++) {
+                float sx0 = CTRL_X0 + k * sw, sx1 = sx0 + sw;
+                bool sel = *r->v == r->lo + k, dim = r->v == &g_saveTo && !sel && !g_slotUsed[k];
+                wchar_t lb[24];
+                seg_label(r, k, lb, 24);
+                if (sel) ui_rect(sx0 + 3, my - 13, sx1 - 3, my + 13, 8, 0, GOLD, 255);
+                ui_text(sel ? F_ROWB : F_ROW, lb, sx0, my - 16, sx1, my + 16, sel ? INK : dim ? MUTED : TEXT, 255,
+                    DT_CENTER | DT_VCENTER);
+            }
+        } else {   // choice: a drop-down box
+            bool open = i == g_drop, own = r->v == &g_pick && g_pick < 0;
+            ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, 0, BLACK, on || open ? 84 : 60);
+            ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, open ? 1.5f : 1, on || hover || open ? GOLD : WHITE,
+                open ? 230 : on || hover ? 150 : 22);
+            ui_text(own ? F_ROW : F_ROWB, v, CTRL_X0 + 14, my - 16, CTRL_X1 - 36, my + 16, own ? MUTED : on ? WHITE : GOLD, 255,
+                DT_VCENTER);
+            ui_text(F_ICONS, open ? L"\xE70E" : L"\xE70D", CTRL_X1 - 34, my - 16, CTRL_X1 - 6, my + 16,
+                on || hover || open ? GOLD : SUB, 255, DT_CENTER | DT_VCENTER);
         }
     }
     ui_clip(0, MENU_H);
     int content = n * ROW_H;
     if (content > LIST_H) {   // scroll thumb
         float bh = (float)LIST_H * LIST_H / content, by = LIST_Y + (LIST_H - bh) * g_scroll / (content - LIST_H);
-        ui_rect(MENU_W - 11, by, MENU_W - 7, by + bh, 2, 0, WHITE, 64);
+        ui_rect(COL_X1 + 6, by, COL_X1 + 10, by + bh, 2, 0, WHITE, 70);
     }
-
-    // Preview box (the text is drawn into it by the shader)
-    ui_rect(MENU_PAD, PREV_Y, MENU_W - MENU_PAD, PREV_Y + PREV_H, 14, 0, RGB(0, 0, 0), 115);
-    ui_rect(MENU_PAD, PREV_Y, MENU_W - MENU_PAD, PREV_Y + PREV_H, 14, 1, WHITE, 14);
-    ui_text(F_SMALLB, TR(L"PREVIEW", L"PODGLĄD"), MENU_PAD + 14, PREV_Y + 8, 300, PREV_Y + 28, SUB, 255, 0);
-
-    // Footer: what the pointed-at setting does, else the keys
-    const Row *hint = g_hover >= 0 && g_hover < n ? rows[g_hover] : g_menuSel >= 0 && g_menuSel < n ? rows[g_menuSel] : NULL;
-    if (hint) ui_text(F_SMALL, TR(hint->hintEn, hint->hintPl), MENU_PAD, MENU_H - 44, MENU_W - MENU_PAD, MENU_H - 12, TEXT, 220,
-        DT_CENTER | DT_VCENTER);
-    else {
-        wchar_t keyName[32] = L"Insert", help[200];
-        if (S.menuKey != VK_INSERT) {
-#ifdef _WIN32
-            UINT scan = MapVirtualKeyW(S.menuKey, MAPVK_VK_TO_VSC);
-            if (!GetKeyNameTextW((LONG)(scan << 16), keyName, 32))
-#endif
-                _snwprintf(keyName, 32, L"%d", S.menuKey);
+    if (g_drop >= 0 && g_drop < n) {   // the open list, over the rows
+        const Row *r = rows[g_drop];
+        float dx0, dy0, dx1, dy1;
+        int vis = drop_box(r, g_drop, &dx0, &dy0, &dx1, &dy1), cnt = r->hi - r->lo + 1;
+        ui_rect(dx0 - 4, dy0 + 2, dx1 + 4, dy1 + 8, 14, 0, BLACK, 70);
+        ui_rect(dx0, dy0, dx1, dy1, 10, 0, RGB(36, 29, 24), 255);
+        ui_rect(dx0, dy0, dx1, dy1, 10, 1, GOLD, 130);
+        for (int k = 0; k < vis; k++) {
+            int o = g_dropTop + k;
+            float oy0 = dy0 + 4 + k * OPT_H, oy1 = oy0 + OPT_H;
+            bool sel = *r->v == r->lo + o;
+            wchar_t lb[96];
+            choice_label(r, r->lo + o, lb, 96);
+            if (o == g_dropHi) ui_rect(dx0 + 4, oy0, dx1 - 4, oy1, 7, 0, WHITE, 22);
+            bool empty = r->v == &g_pick && r->lo + o < MYPRESET_COUNT && !g_slotUsed[r->lo + o];
+            ui_text(sel ? F_ROWB : F_ROW, lb, dx0 + 14, oy0, dx1 - 36, oy1, sel ? GOLD : empty ? MUTED : TEXT, 255, DT_VCENTER);
+            if (r->v == &g_pick && r->lo + o == MYPRESET_COUNT)   // ready-made looks start here
+                ui_rect(dx0 + 10, oy0 - 0.5f, dx1 - 10, oy0 + 0.5f, 0, 0, WHITE, 30);
+            if (sel) ui_text(F_ICONS, L"\xE73E", dx1 - 34, oy0, dx1 - 8, oy1, GOLD, 255, DT_CENTER | DT_VCENTER);
         }
-        _snwprintf(help, 200, TR(L"Mouse or ↑↓ ←→   ·   type to search   ·   %ls / Esc close",
-                                 L"Mysz albo ↑↓ ←→   ·   pisz, aby szukać   ·   %ls / Esc zamyka"), keyName);
-        help[199] = 0;
-        ui_text(F_SMALL, help, MENU_PAD, MENU_H - 44, MENU_W - MENU_PAD, MENU_H - 12, SUB, 255, DT_CENTER | DT_VCENTER);
+        if (cnt > vis) {
+            float th = (dy1 - dy0 - 12) * vis / cnt, ty = dy0 + 6 + (dy1 - dy0 - 12 - th) * g_dropTop / (cnt - vis);
+            ui_rect(dx1 - 7, ty, dx1 - 4, ty + th, 1.5f, 0, WHITE, 80);
+        }
     }
+
+    // Preview (the text is drawn into it by the shader)
+    ui_rect(SIDE_X0, PV_Y0, SIDE_X1, PV_Y1, 14, 0, BLACK, 110);
+    ui_rect(SIDE_X0, PV_Y0, SIDE_X1, PV_Y1, 14, 1, WHITE, 16);
+    ui_text(F_SMALLB, TR(L"Preview", L"Podgląd"), SIDE_X0 + 16, PV_Y0 + 10, SIDE_X1 - 16, PV_Y0 + 32, SUB, 255, DT_VCENTER);
+
+    // What the pointed-at setting does
+    ui_rect(SIDE_X0, DESC_Y0, SIDE_X1, DESC_Y1, 14, 0, BLACK, 70);
+    ui_rect(SIDE_X0, DESC_Y0, SIDE_X1, DESC_Y1, 14, 1, WHITE, 14);
+    const Row *hint = g_hover >= 0 && g_hover < n ? rows[g_hover] : g_menuSel >= 0 && g_menuSel < n ? rows[g_menuSel] : NULL;
+    if (hint && hint->kind == K_HEADER) hint = NULL;
+    if (hint) {
+        ui_text(F_ROWB, TR(hint->en, hint->pl), SIDE_X0 + 16, DESC_Y0 + 12, SIDE_X1 - 16, DESC_Y0 + 40, TEXT, 255, DT_VCENTER);
+        ui_wrap(F_SMALL, TR(hint->hintEn, hint->hintPl), SIDE_X0 + 16, DESC_Y0 + 44, SIDE_X1 - 16, DESC_Y1 - 10, SUB, 255);
+    } else {
+        ui_text(F_ROWB, g_search[0] ? TR(L"Search", L"Wyszukiwanie") : TR(TAB_EN, TAB_PL)[g_menuTab], SIDE_X0 + 16, DESC_Y0 + 12,
+            SIDE_X1 - 16, DESC_Y0 + 40, tc, 255, DT_VCENTER);
+        ui_wrap(F_SMALL, TR(L"Point at a setting to see here what it does. Type anywhere to search all settings.",
+                            L"Wskaż ustawienie, a tutaj zobaczysz, co robi. Pisz w dowolnym miejscu, aby szukać we wszystkich."),
+            SIDE_X0 + 16, DESC_Y0 + 44, SIDE_X1 - 16, DESC_Y1 - 10, SUB, 255);
+    }
+
+    // Footer: the keys
+    wchar_t keyName[32] = L"Insert", help[200];
+    if (S.menuKey != VK_INSERT) {
+#ifdef _WIN32
+        UINT scan = MapVirtualKeyW(S.menuKey, MAPVK_VK_TO_VSC);
+        if (!GetKeyNameTextW((LONG)(scan << 16), keyName, 32))
+#endif
+            _snwprintf(keyName, 32, L"%d", S.menuKey);
+    }
+    _snwprintf(help, 200, TR(L"Mouse or ↑↓ ←→   ·   type to search   ·   drag the top to move   ·   %ls / Esc close",
+                             L"Mysz albo ↑↓ ←→   ·   pisz, aby szukać   ·   przeciągnij za górę, by przesunąć   ·   %ls / Esc zamyka"), keyName);
+    help[199] = 0;
+    ui_text(F_SMALL, help, COL_X0, FOOT_Y, SIDE_X1, FOOT_Y + 28, MUTED, 255, DT_CENTER | DT_VCENTER);
     upload(g_menuTex, U.w, U.h, GL_BGRA, g_uiPix);
     g_menuPW = U.w;
     g_menuPH = U.h;
@@ -1601,10 +2038,13 @@ static void menu_render(float s)
 static void menu_close(void)
 {
     g_menuOpen = false;
+    g_drop = -1;
+    g_nameFocus = false;
     g_searchFocus = false;
     g_dragRow = -1;
     g_dragWin = false;
     settings_save();
+    song_flush();
     g_shownIdx = -2;
 }
 
@@ -1626,6 +2066,12 @@ static void ensure_visible(int n)
 
 static void menu_change(const Row *r, int dir, int boost, double now)
 {
+    if (r->kind == K_BUTTON) {   // one press = one action, also while a key repeats
+        static double last = -1e9;
+        if (now - last > 600) { last = now; row_action(r, now); }
+        return;
+    }
+    if (r->v == &g_saveTo || r->kind == K_TEXT) return;   // saving is a click on a number
     int oldStyle = S.style;
     row_change(r, dir, boost);
     if (S.style != oldStyle) g_fadeStart = now;   // replay entry effects of the new style
@@ -1633,15 +2079,40 @@ static void menu_change(const Row *r, int dir, int boost, double now)
 
 static void search_changed(void)
 {
+    g_drop = -1;
     g_scroll = 0;
     g_menuSel = g_search[0] ? 0 : -1;
 }
 
 // SDL scancodes: Right 79, Left 80, Down 81, Up 82, Enter 40 / 88, Esc 41, Backspace 42.
+static void name_commit(void);
+
 static void menu_key(int sc, int boost, double now)
 {
     const Row *items[ROW_COUNT];
     int n = menu_items(items);
+    if (g_drop >= 0 && g_drop < n) {
+        const Row *r = items[g_drop];
+        int cnt = r->hi - r->lo + 1, vis = cnt < DROP_VIS ? cnt : DROP_VIS;
+        if (sc == 82 || sc == 81) {
+            g_dropHi = clampi(g_dropHi + (sc == 81 ? 1 : -1), 0, cnt - 1);
+            if (g_dropHi < g_dropTop) g_dropTop = g_dropHi;
+            if (g_dropHi >= g_dropTop + vis) g_dropTop = g_dropHi - vis + 1;
+        } else if (sc == 40 || sc == 88) drop_pick(r, g_dropHi, now);
+        else if (sc == 41 || sc == 80 || sc == 79) g_drop = -1;
+        else return;
+        g_menuDirty = true;
+        return;
+    }
+    g_drop = -1;
+    if (g_nameFocus) {
+        if (sc == 42 && g_nameBuf[0]) g_nameBuf[wcslen(g_nameBuf) - 1] = 0;
+        else if (sc == 40 || sc == 88) name_commit();
+        else if (sc == 41) g_nameFocus = false;
+        else return;
+        g_menuDirty = true;
+        return;
+    }
     switch (sc) {
     case 41:
         if (g_search[0]) { g_search[0] = 0; search_changed(); }
@@ -1651,12 +2122,25 @@ static void menu_key(int sc, int boost, double now)
     case 42:
         if (g_search[0]) { g_search[wcslen(g_search) - 1] = 0; search_changed(); }
         break;
-    case 82: g_menuSel = g_menuSel < 0 ? n - 1 : g_menuSel - 1; break;
-    case 81: g_menuSel = g_menuSel >= n - 1 ? -1 : g_menuSel + 1; break;
+    case 82:
+        do g_menuSel = g_menuSel < 0 ? n - 1 : g_menuSel - 1; while (g_menuSel >= 0 && items[g_menuSel]->kind == K_HEADER);
+        break;
+    case 81:
+        do g_menuSel = g_menuSel >= n - 1 ? -1 : g_menuSel + 1; while (g_menuSel >= 0 && items[g_menuSel]->kind == K_HEADER);
+        break;
     case 80: case 79: case 40: case 88: {
         int dir = sc == 80 ? -1 : 1;
+        if ((sc == 40 || sc == 88) && g_menuSel >= 0 && g_menuSel < n && items[g_menuSel]->kind == K_TEXT) {
+            g_nameFocus = true;
+            g_searchFocus = false;
+            break;
+        }
+        if ((sc == 40 || sc == 88) && g_menuSel >= 0 && g_menuSel < n && items[g_menuSel]->kind == K_CHOICE) {
+            drop_open(items[g_menuSel], g_menuSel);
+            break;
+        }
         if (g_menuSel < 0) { g_menuTab = (g_menuTab + dir + TAB_COUNT) % TAB_COUNT; g_search[0] = 0; g_scroll = 0; }
-        else if (g_menuSel < n) menu_change(items[g_menuSel], dir, boost, now);
+        else if (g_menuSel < n && items[g_menuSel]->kind != K_HEADER) menu_change(items[g_menuSel], dir, boost, now);
         break; }
     default: return;
     }
@@ -1666,8 +2150,21 @@ static void menu_key(int sc, int boost, double now)
     g_menuDirty = true;
 }
 
+static void name_commit(void)   // Enter in the name field: renames the picked preset of yours
+{
+    g_nameFocus = false;
+    if (g_pick < 0 || g_pick >= MYPRESET_COUNT || !wcscmp(g_nameBuf, g_presetName[g_pick])) return;
+    my_preset_name(g_pick, g_nameBuf);
+    toast(TR(L"Preset renamed", L"Zmieniono nazwę presetu"), g_lastMs);
+}
+
 static void menu_char(wchar_t ch)
 {
+    if (g_nameFocus) {
+        size_t n = wcslen(g_nameBuf);
+        if (ch >= 32 && ch != 127 && n < NAME_MAX) { g_nameBuf[n] = ch; g_nameBuf[n + 1] = 0; g_menuDirty = true; }
+        return;
+    }
     size_t len = wcslen(g_search);
     if (len + 1 >= sizeof g_search / sizeof g_search[0]) return;
     g_search[len] = ch;
@@ -1682,11 +2179,18 @@ static void menu_mouse(const InEvent *e, double now)
     float x = (e->x - g_mX0) / g_mScale, y = (e->y - g_mY0) / g_mScale;
     const Row *items[ROW_COUNT];
     int n = menu_items(items);
-    bool inList = x >= 0 && x < MENU_W && y >= LIST_Y && y < LIST_Y + LIST_H;
+    bool inList = x >= COL_X0 - 8 && x < COL_X1 + 12 && y >= LIST_Y && y < LIST_Y + LIST_H;
     int at = inList ? (int)((y - LIST_Y + g_scroll) / ROW_H) : -1;
     if (at >= n) at = -1;
     switch (e->type) {
     case IN_WHEEL:
+        if (g_drop >= 0 && g_drop < n) {
+            const Row *r = items[g_drop];
+            int cnt = r->hi - r->lo + 1, vis = cnt < DROP_VIS ? cnt : DROP_VIS;
+            g_dropTop = clampi(g_dropTop - e->key, 0, cnt - vis);
+            g_menuDirty = true;
+            return;
+        }
         if (x >= 0 && x < MENU_W && y >= 0 && y < MENU_H) { g_scroll -= e->key * ROW_H; clamp_scroll(n); g_menuDirty = true; }
         return;
     case IN_MOVE:
@@ -1699,6 +2203,16 @@ static void menu_mouse(const InEvent *e, double now)
             return;
         }
         if (g_dragWin) { g_menuPX = e->x - g_dragDX; g_menuPY = e->y - g_dragDY; }
+        if (g_drop >= 0 && g_drop < n) {
+            float dx0, dy0, dx1, dy1;
+            const Row *r = items[g_drop];
+            int vis = drop_box(r, g_drop, &dx0, &dy0, &dx1, &dy1);
+            if (x >= dx0 && x < dx1 && y >= dy0 + 4 && y < dy0 + 4 + vis * OPT_H) {
+                int o = g_dropTop + (int)((y - dy0 - 4) / OPT_H);
+                if (o != g_dropHi) { g_dropHi = o; g_menuDirty = true; }
+            }
+            return;
+        }
         if (g_dragRow >= 0 && g_dragRow < n) { slider_set(items[g_dragRow], x); g_menuDirty = true; }
         if (at != g_hover) { g_hover = at; g_menuDirty = true; }
         return;
@@ -1708,6 +2222,18 @@ static void menu_mouse(const InEvent *e, double now)
         g_dragWid = false;
         return;
     case IN_DOWN:
+        if (g_drop >= 0) {   // a click picks from the open list or closes it
+            if (g_drop < n && e->key == 1) {
+                float dx0, dy0, dx1, dy1;
+                const Row *r = items[g_drop];
+                int vis = drop_box(r, g_drop, &dx0, &dy0, &dx1, &dy1);
+                if (x >= dx0 && x < dx1 && y >= dy0 + 4 && y < dy0 + 4 + vis * OPT_H)
+                    drop_pick(r, g_dropTop + (int)((y - dy0 - 4) / OPT_H), now);
+            }
+            g_drop = -1;
+            g_menuDirty = true;
+            return;
+        }
         if (e->key == 1 && (x < 0 || y < 0 || x >= MENU_W || y >= MENU_H) && g_wW > 0 &&
             e->x >= g_wX0 && e->x < g_wX0 + g_wW && e->y >= g_wY0 && e->y < g_wY0 + g_wH) {
             g_dragWid = true;
@@ -1717,25 +2243,36 @@ static void menu_mouse(const InEvent *e, double now)
         }
         if (e->key != 1 || x < 0 || y < 0 || x >= MENU_W || y >= MENU_H) return;
         g_menuDirty = true;
-        if (y >= 14 && y < 50 && x >= CLOSE_X0) { menu_close(); return; }
-        if (y >= 56 && y < 82 && x >= HELP_X0 && x < MENU_W - MENU_PAD) {
+        bool hdr = y >= HDR_Y0 && y < HDR_Y1;
+        if (hdr && x >= CLOSE_X0) { menu_close(); return; }
+        if (hdr && x >= HELP_X0 && x < HELP_X1) {
             static double lastHelp = -1e9;   // one browser tab per click, not one per double click
             if (now - lastHelp > 2000) { lastHelp = now; np_open_url(HELP_URL); }
             return;
         }
-        if (y >= 14 && y < 50 && x >= SEARCH_X0 && x < CLOSE_X0 - 10) { g_searchFocus = true; return; }
+        if (g_nameFocus) name_commit();
+        if (hdr && x >= SEARCH_X0 && x < SEARCH_X1) { g_searchFocus = true; return; }
         g_searchFocus = false;
-        if (y >= TAB_Y && y < TAB_Y + TAB_H) {
+        if (y >= TAB_Y - 6 && y < TAB_Y + TAB_H && x < COL_X0 + TAB_COUNT * TAB_SLOT) {
             for (int i = 0; i < TAB_COUNT; i++)
-                if (x >= g_tabX0[i] && x < g_tabX1[i]) { g_menuTab = i; g_search[0] = 0; g_menuSel = -1; g_scroll = 0; }
+                if (x >= g_tabX0[i] && x < g_tabX1[i]) { g_drop = -1; g_menuTab = i; g_search[0] = 0; g_menuSel = -1; g_scroll = 0; }
             return;
         }
         if (at >= 0) {
             const Row *r = items[at];
+            if (r->kind == K_HEADER) return;
             g_menuSel = at;
             if (r->kind == K_SLIDER) { if (x >= CTRL_X0 - 12) { g_dragRow = at; slider_set(r, x); } }
             else if (r->kind == K_TOGGLE) menu_change(r, 1, 1, now);
-            else if (x >= CTRL_X0) menu_change(r, x < (CTRL_X0 + MENU_W - MENU_PAD) / 2 ? -1 : 1, 1, now);
+            else if (r->kind == K_BUTTON) { if (x >= CTRL_X0) menu_change(r, 1, 1, now); }
+            else if (r->kind == K_TEXT) { if (x >= CTRL_X0) g_nameFocus = true; }
+            else if (r->kind == K_SEGMENT) {   // the clicked choice
+                if (x >= CTRL_X0 && x < CTRL_X1) {
+                    int cnt = r->hi - r->lo + 1, k = clampi((int)((x - CTRL_X0) * cnt / (CTRL_X1 - CTRL_X0)), 0, cnt - 1);
+                    if (*r->v != r->lo + k) { *r->v = r->lo + k; row_changed(r); }
+                }
+            }
+            else if (x >= CTRL_X0 && x < CTRL_X1) drop_open(r, at);
             return;
         }
         if (y < TAB_Y) { g_dragWin = true; g_dragDX = e->x - g_mX0; g_dragDY = e->y - g_mY0; }
@@ -2329,6 +2866,11 @@ static void particles_update(float dt, double now, bool lineShown, bool newLine)
     if (cur != g_partWord && cur >= 0 && g_rowsK <= 1.01f)
         part_spawn(((g_w[cur].x0 + g_w[cur].x1) / 2 - g_textW / 2.0f) / (g_textH / 2.0f), 0.0f);
     g_partWord = cur;
+    static bool beatHeld;   // a strong beat sends a few up
+    if (g_pulse > 0.5f && !beatHeld) {
+        beatHeld = true;
+        for (int k = 0; k < 3; k++) part_spawn((rnd01() * 2 - 1) * A * 0.9f, rnd01() * 0.2f);
+    } else if (g_pulse < 0.25f) beatHeld = false;
 }
 
 static void particles_draw(const Basis *b)
@@ -2413,6 +2955,13 @@ static void draw_prev(const Basis *b, float alpha)
 static void draw_text(const Basis *b)
 {
     bool toast = g_shownIdx == -2, next = S.nextLine && g_nextW > 0 && !toast;
+    Basis pb;
+    if (g_pulse > 0.01f && !toast) {   // Pulse with the music: the whole block grows a little on a beat
+        pb = *b;
+        pb.hw *= 1 + 0.14f * g_pulse;
+        pb.hh *= 1 + 0.14f * g_pulse;
+        b = &pb;
+    }
     float nh = b->hh * NEXT_SCALE, nw = next ? nh * g_nextW / g_nextH : 0, nwMax = fmaxf(b->hw, b->hh * 8);
     if (nw > nwMax) { nh *= nwMax / nw; nw = nwMax; }
     float ny = -(b->hh + nh) * 0.92f;   // centre of the next line
@@ -2776,6 +3325,24 @@ static void keys(double now)
         m[63] = 0;
         toast(m, now);
     }
+    // News from the update check (once per game start at most).
+    wchar_t ver[16];
+    int upd = np_update(ver, 16);
+    if (upd >= 1 && upd <= 3) {
+        static const wchar_t *MSG_EN[3] = {
+            L"SkyLyrics %ls is out: run SkyLyrics.cmd to update",
+            L"SkyLyrics %ls installed, it starts next time",
+            L"SkyLyrics %ls does not fit this game version yet" };
+        static const wchar_t *MSG_PL[3] = {
+            L"Jest SkyLyrics %ls: uruchom SkyLyrics.cmd, by zaktualizować",
+            L"Zainstalowano SkyLyrics %ls, zadziała przy następnym starcie",
+            L"SkyLyrics %ls jeszcze nie pasuje do tej wersji gry" };
+        wchar_t m[128];
+        _snwprintf(m, 128, TR(MSG_EN, MSG_PL)[upd - 1], ver);
+        m[127] = 0;
+        toast(m, now);
+        g_toastUntil = now + 8000;   // longer than a key toast: it is news
+    }
 }
 
 static void frame(SDL_Window *win)
@@ -2788,12 +3355,14 @@ static void frame(SDL_Window *win)
     g_skyDrawsThisFrame = 0;
 
     keys(now);
+    np_pulse(S.pulse > 0);
+    g_pulse = S.pulse ? np_beat() * S.pulse / 100.0f : 0;
 
     bool toasting = g_toastUntil > now, newLine = false;
     if (!toasting) {
         unsigned serial = 0;
         float progress = 0, since = 0, dur = 0;
-        int idx = S.mode == MODE_OFF ? -1 : np_current(S.offsetMs, &serial, &progress, &since, &dur);
+        int idx = S.mode == MODE_OFF ? -1 : np_current(S.offsetMs + g_songOff, &serial, &progress, &since, &dur);
         if (idx < 0 && g_menuOpen) {
             // Preview while choosing a style: a sample line with a 4 s fake timeline.
             idx = -3;
@@ -2911,6 +3480,8 @@ static void frame(SDL_Window *win)
             np_info(t, a, art, MAX_PATH, &ser, &pl);
             album_update(art);
             albumSerial = ser;
+            np_track(t, MAX_PATH);
+            song_track(t);
         }
     }
     if (S.widget) {   // what is playing: cover, title, artist, equaliser bars
@@ -2966,7 +3537,7 @@ static void frame(SDL_Window *win)
     }
     else g_wW = 0;
     if (g_menuOpen) {
-        float scale = fminf(2.0f, fmaxf(0.75f, (float)sh / 1080.0f));
+        float scale = fminf(2.0f, fmaxf(0.6f, fminf((float)sh / 1080.0f, sw * 0.96f / MENU_W)));
         static float menuScale;
         if (scale != menuScale) { menuScale = scale; g_menuDirty = true; }
         if (g_menuDirty) { menu_render(scale); g_menuDirty = false; }
@@ -2978,8 +3549,8 @@ static void frame(SDL_Window *win)
             { 0, 0, 0, 0 }, 0, { w / UI_MAX_W, h / UI_MAX_H } };
         draw_screen(sw, sh, NULL, &ov, NULL);
         if (g_alpha > 0 && g_textW) {   // live preview of the style inside the box
-            float bx0 = x0 + (MENU_PAD + 6) * scale, bx1 = x0 + (MENU_W - MENU_PAD - 6) * scale,
-                by0 = y0 + (PREV_Y + 28) * scale, by1 = y0 + (PREV_Y + PREV_H - 6) * scale;
+            float bx0 = x0 + (SIDE_X0 + 10) * scale, bx1 = x0 + (SIDE_X1 - 10) * scale,
+                by0 = y0 + (PV_Y0 + 36) * scale, by1 = y0 + (PV_Y1 - 10) * scale;
             float hpx = fminf((by1 - by0) * (S.nextLine ? 0.24f : 0.3f) * g_rowsK, (by1 - by0) * 0.6f), wpx = hpx * g_textW / g_textH;
             if (wpx > (bx1 - bx0) * 0.8f) { hpx *= (bx1 - bx0) * 0.8f / wpx; wpx = (bx1 - bx0) * 0.8f; }
             float midY = (by0 + by1) / 2 - (S.nextLine && g_nextW ? hpx * 0.45f : 0);
@@ -3041,7 +3612,7 @@ bool SDL_GL_SwapWindow(SDL_Window *window)
 #endif
         settings_load();
         gl_init();
-        np_start();
+        np_start(S.updates, SL_VERSION);
     }
     frame(window);
     g_frame++;

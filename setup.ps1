@@ -40,6 +40,15 @@ function Newer([string]$a, [string]$b) {   # is version a newer than b
     if ([version]::TryParse($a, [ref]$x) -and [version]::TryParse($b, [ref]$y)) { return $x -gt $y }
     $a -ne $b
 }
+# Auto update (the same AutoUpdate setting as the game menu, General > Updates).
+$IniPath = Join-Path $env:LOCALAPPDATA 'SkyLyrics\settings.ini'
+$UpdNames = @('Off', 'Only tell me', 'Install by itself')
+function Get-AutoUpdate {
+    if (-not (Test-Path $IniPath)) { return 0 }
+    $m = Select-String -Path $IniPath -Pattern '^\s*AutoUpdate\s*=\s*(\d+)' | Select-Object -First 1
+    if ($m) { [Math]::Min(2, [int]$m.Matches[0].Groups[1].Value) } else { 0 }
+}
+function Upd-Text { 'Auto update: ' + $UpdNames[(Get-AutoUpdate)] }
 function Hytale-Running { [bool](Get-Process HytaleClient -ErrorAction SilentlyContinue) }
 
 # GitHub "latest release" check in the background, so the menu opens at once.
@@ -158,6 +167,7 @@ function Intro {
 $Items = @(
     @{ Key = 'install'; Text = 'Install / reinstall' },
     @{ Key = 'update'; Text = 'Update from GitHub' },
+    @{ Key = 'autoupd'; Text = (Upd-Text) },
     @{ Key = 'uninstall'; Text = 'Uninstall' },
     @{ Key = 'settings'; Text = 'Open settings file' },
     @{ Key = 'log'; Text = 'Open log' },
@@ -215,7 +225,7 @@ function Draw-Menu {
     for ($k = 0; $k -lt $Items.Count; $k++) { Draw-Item $k }
     [Console]::SetCursorPosition(0, $ItemRow + $Items.Count)
     Line $sep
-    Line ('  ' + (C 242) + ('Up / Down choose   Enter run   1-6 shortcut   Q quit') + $RST)
+    Line ('  ' + (C 242) + ('Up / Down choose   Enter run   1-7 shortcut   Q quit') + $RST)
     Line ('  ' + (C $msgCol) + $msg + $RST)
     Draw-Eye 0
 }
@@ -303,6 +313,20 @@ function Do-Action([string]$key) {
             } catch { $script:msg = ('Update failed: ') + $_.Exception.Message; $script:msgCol = 203 }
             Write-Host ('  ' + $script:msg)
             Wait-Key
+        }
+        'autoupd' {
+            if (-not (Need-Closed)) { return }   # the running game would write its own value back
+            if (-not ('SkyLyrics.Ini' -as [type])) {
+                Add-Type -Namespace SkyLyrics -Name Ini -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool WritePrivateProfileString(string s, string k, string v, string f);'
+            }
+            New-Item -ItemType Directory -Force (Split-Path $IniPath) | Out-Null
+            $v = ((Get-AutoUpdate) + 1) % 3
+            [void][SkyLyrics.Ini]::WritePrivateProfileString('SkyLyrics', 'AutoUpdate', "$v", $IniPath)
+            ($Items | Where-Object { $_.Key -eq 'autoupd' }).Text = Upd-Text
+            $script:msg = @('Off: SkyLyrics never asks GitHub by itself.',
+                'Only tell me: the game shows a note when a new SkyLyrics is out.',
+                'Install by itself: a new SkyLyrics is checked and installed, it runs from the next start.')[$v]
+            $script:msgCol = 114
         }
         'uninstall' {
             if (-not $present.Count -or -not (Need-Closed)) { return }

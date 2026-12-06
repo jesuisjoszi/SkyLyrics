@@ -82,10 +82,14 @@ void GetLocalTime(SYSTEMTIME *t)
 #define INI_MAX 128
 static struct { wchar_t key[48], val[128]; } g_kv[INI_MAX];
 static int g_kvN = -1;
+static wchar_t g_kvFile[MAX_PATH];   // which file g_kv holds (settings.ini, a preset, song-timing.ini)
 
+// shortcut: sections are ignored and INI_MAX keys per file, so song-timing.ini keeps ~128 songs on Linux.
 static void ini_load(const wchar_t *file)
 {
-    if (g_kvN >= 0) return;
+    if (g_kvN >= 0 && !wcscmp(file, g_kvFile)) return;
+    wcsncpy(g_kvFile, file, MAX_PATH - 1);
+    g_kvFile[MAX_PATH - 1] = 0;
     g_kvN = 0;
     FILE *f = _wfopen(file, L"r");
     if (!f) return;

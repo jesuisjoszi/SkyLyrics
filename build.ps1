@@ -44,7 +44,7 @@ $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $out 'zig-cache\global'
 $env:ZIG_LOCAL_CACHE_DIR = Join-Path $out 'zig-cache\local'
 & $zig cc -target x86_64-windows-gnu -O2 -shared -Wall -o (Join-Path $out 'SDL3.dll') `
     (Join-Path $root 'src\proxy.c') (Join-Path $root 'src\nowplaying.c') (Join-Path $root 'src\input.c') (Join-Path $root 'src\SDL3.def') `
-    -lgdi32 -luser32
+    -lgdi32 -luser32 -lole32
 if ($LASTEXITCODE -ne 0) { throw "zig cc failed ($LASTEXITCODE)" }
 Copy-Item (Join-Path $root 'src\sdl3_source.txt') (Join-Path $out 'sdl3_source.txt') -Force
 Copy-Item (Join-Path $root 'src\helper.ps1') (Join-Path $out 'skylyrics-helper.ps1') -Force

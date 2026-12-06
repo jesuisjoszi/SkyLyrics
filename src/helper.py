@@ -6,6 +6,8 @@
 #   E<tab>count               end of the lyric block (0 = no lyrics found)
 #   P<tab>positionMs<tab>0|1<tab>lengthMs  playback position, playing flag, song length (every 250 ms)
 #   X<tab>message             error, logged by the library
+#   U<tab>1<tab>version       a newer SkyLyrics is out (only with --update-mode 1/2, menu "Updates";
+#                             Linux only tells, it never installs by itself)
 # Now playing comes from MPRIS over the session D-Bus (gdbus from GLib), lyrics from lrclib.net, then
 # NetEase and Kugou (title / artist / album / length only), cached in ~/.cache/skylyrics/lyrics.
 # No cover art on Linux (yet). Python 3 standard library only.
@@ -208,8 +210,29 @@ cache_dir = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser(
 misses = set()
 
 
+# The player's own .lrc files ("Artist - Title.lrc" or "Title.lrc"), next to settings.ini; used first.
+my_dir = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'skylyrics', 'my-lyrics')
+
+
+def from_my_folder(title, artist):
+    try:
+        os.makedirs(my_dir, exist_ok=True)
+        files = {norm(f[:-4]): f for f in os.listdir(my_dir) if f.lower().endswith('.lrc')}
+    except OSError:
+        return None
+    for n in (norm(f'{artist} - {title}'), norm(f'{main_artist(artist)} - {core_title(title)}'), norm(title), norm(core_title(title))):
+        if n and n in files:
+            with open(os.path.join(my_dir, files[n]), encoding='utf-8-sig', errors='replace') as f:
+                text = f.read()
+            return text if timed_lines(text) else '#plain\n' + text
+    return None
+
+
 def get_lyrics(title, artist, album, dur_s):
-    key = hashlib.sha1(f'{artist}|{title}|{album}'.encode('utf-8')).hexdigest()
+    mine = from_my_folder(title, artist)
+    if mine:
+        return mine
+    key =hashlib.sha1(f'{artist}|{title}|{album}'.encode('utf-8')).hexdigest()
     path = os.path.join(cache_dir, key + '.lrc')
     if os.path.exists(path):
         with open(path, encoding='utf-8') as f:
@@ -287,9 +310,38 @@ def send_lyrics(text, dur_ms):
     emit(f'E\t{len(rows)}')
 
 
+# ---------------------------------------------------------------- update check (opt-in, tell only)
+def vtuple(s):
+    try:
+        return tuple(int(x) for x in s.strip().lstrip('v').split('.'))
+    except ValueError:
+        return None
+
+
+def check_update(version):
+    d = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'skylyrics')
+    os.makedirs(d, exist_ok=True)
+    stamp = os.path.join(d, 'last-update-check')
+    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 6 * 3600:
+        return
+    with open(stamp, 'w') as f:
+        f.write(str(int(time.time())))
+    have = vtuple(version)
+    tag = str(get_json('https://api.github.com/repos/jesuisjoszi/SkyLyrics/releases/latest').get('tag_name', '')).lstrip('v')
+    new = vtuple(tag)
+    if have and new and new > have:
+        emit(f'U\t1\t{tag}')
+
+
+def arg(name, default):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv[:-1] else default
+
+
 # ---------------------------------------------------------------- main loop
 def main():
-    parent = int(sys.argv[sys.argv.index('--parent-pid') + 1]) if '--parent-pid' in sys.argv else 0
+    parent = int(arg('--parent-pid', 0))
+    update_mode = int(arg('--update-mode', 0))
+    version = arg('--version', '')
     try:
         subprocess.run(['gdbus', 'help'], capture_output=True, timeout=3)
     except Exception:
@@ -300,6 +352,11 @@ def main():
         try:
             if parent and tick % 8 == 0 and os.getppid() != parent:
                 return 0   # the game is gone
+            if update_mode > 0 and tick == 240:   # ~1 min after start, once
+                try:
+                    check_update(version)
+                except Exception as e:   # network errors are OSError too: never let them end the helper
+                    emit('X\tupdate check: ' + clean(str(e)))
             if tick % 4 == 0:   # every second: who plays what
                 states = [s for s in (player_state(n) for n in players()) if s]
                 cur = pick(states, follow)

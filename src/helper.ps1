@@ -6,10 +6,13 @@
 #   A<tab>path                cover art of the track as a 128x128 BMP (empty = none)
 #   P<tab>positionMs<tab>0|1<tab>lengthMs  playback position, playing flag, song length (every 250 ms)
 #   X<tab>message             error, logged by the DLL
+#   U<tab>code<tab>version    update check: 1 = newer out, 2 = installed for the next start,
+#                             3 = newer does not fit this game yet
 # Now playing comes from the Windows media session (Spotify, browsers, most players),
 # lyrics from lrclib.net, then NetEase and Kugou (title / artist / album / length only), cached in
-# %LOCALAPPDATA%\SkyLyrics\lyrics.
-param([int]$ParentPid = 0)
+# %LOCALAPPDATA%\SkyLyrics\lyrics. With -UpdateMode 1/2 (menu "Updates", off by default) it also
+# reads SkyLyrics' own latest GitHub release once a game start (at most every 6 h).
+param([int]$ParentPid = 0, [int]$UpdateMode = 0, [string]$Version = '')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -38,6 +41,8 @@ try {
 
 $cacheDir = Join-Path $env:LOCALAPPDATA 'SkyLyrics\lyrics'
 New-Item -ItemType Directory -Force $cacheDir | Out-Null
+$myDir = Join-Path $env:LOCALAPPDATA 'SkyLyrics\my-lyrics'   # the player's own .lrc files (menu button opens it)
+New-Item -ItemType Directory -Force $myDir | Out-Null
 $sha = [Security.Cryptography.SHA1]::Create()
 $misses = @{}
 Add-Type -AssemblyName System.Drawing
@@ -151,8 +156,26 @@ function From-Kugou([int]$durS, [string]$core, [string]$main) {
 
 # Synced lyrics from lrclib.net, then NetEase, then Kugou; plain lrclib text only when nobody has timing.
 # Only title / artist / album / length are sent. Cached on disk, misses remembered for this session.
+# Own files first: "Artist - Title.lrc" (or just "Title.lrc"), names compared without punctuation.
+# A file without timestamps is plain text, spread over the song.
+function From-MyFolder([string]$title, [string]$artist) {
+    $files = @(Get-ChildItem $myDir -Filter *.lrc -File -ErrorAction SilentlyContinue)
+    if (-not $files.Count) { return $null }
+    $want = @((Norm "$artist - $title"), (Norm "$(Main-Artist $artist) - $(Core-Title $title)"), (Norm $title), (Norm (Core-Title $title))) | Where-Object { $_ }
+    foreach ($n in $want) {
+        $f = $files | Where-Object { (Norm $_.BaseName) -eq $n } | Select-Object -First 1
+        if ($f) {
+            $text = [IO.File]::ReadAllText($f.FullName)   # UTF-8, with or without BOM
+            if ((Timed-Lines $text) -eq 0) { return "#plain`n" + $text }
+            return $text
+        }
+    }
+    $null
+}
+
 function Get-Lyrics([string]$title, [string]$artist, [string]$album, [int]$durS) {
-    $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$artist|$title|$album")) | ForEach-Object { $_.ToString('x2') })
+    try { $mine = From-MyFolder $title $artist; if ($mine) { return $mine } } catch { }
+    $id =-join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$artist|$title|$album")) | ForEach-Object { $_.ToString('x2') })
     $file = Join-Path $cacheDir "$id.lrc"
     if (Test-Path $file) { return [IO.File]::ReadAllText($file) }
     if ($misses.ContainsKey($id)) { return $null }
@@ -214,6 +237,97 @@ function Send-Lyrics([string]$text, [double]$durMs) {
     Emit "E`t$($rows.Count)"
 }
 
+# ---------------------------------------------------------------- update check (opt-in)
+function Get-Sha([string]$path) { (Get-FileHash $path -Algorithm SHA256).Hash }
+# Exported names of a 64-bit DLL (PE export table), forwarders included. Same as install.ps1.
+function Get-Exports([string]$path) {
+    $b = [IO.File]::ReadAllBytes($path)
+    $pe = [BitConverter]::ToInt32($b, 0x3C); $opt = $pe + 24
+    $nsec = [BitConverter]::ToUInt16($b, $pe + 6); $sec = $opt + [BitConverter]::ToUInt16($b, $pe + 20)
+    $off = {
+        param([uint32]$rva)
+        for ($i = 0; $i -lt $nsec; $i++) {
+            $s = $sec + 40 * $i; $va = [BitConverter]::ToUInt32($b, $s + 12); $sz = [BitConverter]::ToUInt32($b, $s + 8)
+            if ($rva -ge $va -and $rva -lt $va + $sz) { return [int]($rva - $va + [BitConverter]::ToUInt32($b, $s + 20)) }
+        }
+        throw "Bad DLL: $path"
+    }
+    $exp = & $off ([BitConverter]::ToUInt32($b, $opt + 112))
+    $n = [BitConverter]::ToUInt32($b, $exp + 24); $names = & $off ([BitConverter]::ToUInt32($b, $exp + 32))
+    for ($i = 0; $i -lt $n; $i++) {
+        $o = & $off ([BitConverter]::ToUInt32($b, $names + 4 * $i)); $e = $o
+        while ($b[$e] -ne 0) { $e++ }
+        [Text.Encoding]::ASCII.GetString($b, $o, $e - $o)
+    }
+}
+function Test-Fits([string]$proxy, [string]$game) {
+    $have = New-Object 'Collections.Generic.HashSet[string]'
+    foreach ($x in Get-Exports $proxy) { [void]$have.Add($x) }
+    foreach ($x in Get-Exports $game) { if (-not $have.Contains($x)) { return $false } }
+    $true
+}
+# Moves a file into the update folder under a unique name (nothing is ever deleted).
+function Put-Aside([string]$path, [string]$dir) {
+    if (Test-Path $path) { Move-Item $path (Join-Path $dir ("{0}.{1}" -f (Split-Path $path -Leaf), [DateTime]::Now.Ticks)) }
+}
+
+function Check-Update {
+    $dir = Join-Path $env:LOCALAPPDATA 'SkyLyrics\update'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $stamp = Join-Path $dir 'last-check.txt'
+    if ((Test-Path $stamp) -and ([DateTime]::Now - (Get-Item $stamp).LastWriteTime).TotalHours -lt 6) { return }
+    [IO.File]::WriteAllText($stamp, [DateTime]::Now.ToString('s'))
+    $have = $null; $new = $null
+    if (-not [version]::TryParse($Version, [ref]$have)) { return }
+    $rel = Get-Json 'https://api.github.com/repos/jesuisjoszi/SkyLyrics/releases/latest'
+    $tag = ([string]$rel.tag_name).TrimStart('v')
+    if (-not [version]::TryParse($tag, [ref]$new) -or $new -le $have) { return }
+    $client = $PSScriptRoot
+    $receiptPath = Join-Path $client '.skylyrics-install.json'
+    $receipt = if (Test-Path $receiptPath) { Get-Content $receiptPath -Raw | ConvertFrom-Json } else { $null }
+    if ($receipt -and $receipt.Version -eq $tag) { return }   # already installed, waits for the next start
+    if ($UpdateMode -lt 2) { Emit "U`t1`t$tag"; return }
+
+    # Install by itself: checked zip -> fits this game -> swap SDL3.dll by renames (a loaded DLL can be
+    # renamed, not overwritten). The running game keeps the old one until it closes.
+    $sdl = Join-Path $client 'SDL3.dll'; $real = Join-Path $client 'SDL3_real.dll'
+    if (-not $receipt -or -not (Test-Path $real) -or (Get-Sha $sdl) -ne $receipt.InstalledHash) {
+        Emit "U`t1`t$tag"; return   # not our usual install: leave it to SkyLyrics.cmd
+    }
+    $asset = @($rel.assets | Where-Object { $_.name -like '*.zip' })[0]
+    if (-not $asset -or ([string]$asset.digest) -notlike 'sha256:*') { Emit "U`t1`t$tag"; return }
+    $work = Join-Path $dir $tag
+    New-Item -ItemType Directory -Force $work | Out-Null
+    $zip = Join-Path $work 'package.zip'; $pkg = Join-Path $work 'pkg'
+    Put-Aside $zip $work; Put-Aside $pkg $work
+    Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing -TimeoutSec 60 -UserAgent 'SkyLyrics/0.1'
+    if ((Get-Sha $zip) -ne ([string]$asset.digest).Substring(7).ToUpperInvariant()) { throw 'update download is damaged (checksum)' }
+    Expand-Archive $zip $pkg
+    $newSdl = Join-Path $pkg 'build\SDL3.dll'; $newHelper = Join-Path $pkg 'build\skylyrics-helper.ps1'
+    if (-not (Test-Path $newSdl) -or -not (Test-Path $newHelper) -or -not (Test-Path (Join-Path $pkg 'install.ps1'))) { throw 'update is not a SkyLyrics package' }
+    if (-not (Test-Fits $newSdl $real)) { Emit "U`t3`t$tag"; return }
+    $staged = Join-Path $client 'SDL3.new.dll'; $old = Join-Path $client 'SDL3.skylyrics-old.dll'
+    Put-Aside $staged $dir; Put-Aside $old $dir   # an older leftover is no longer loaded
+    Copy-Item $newSdl $staged
+    Unblock-File $staged
+    if ((Get-Sha $staged) -ne (Get-Sha $newSdl)) { Put-Aside $staged $dir; throw 'update copy failed' }
+    Rename-Item $sdl 'SDL3.skylyrics-old.dll'
+    try { Rename-Item $staged 'SDL3.dll' } catch { Rename-Item $old 'SDL3.dll'; throw }
+    $helperPath = Join-Path $client 'skylyrics-helper.ps1'   # PowerShell has read this script already
+    Copy-Item $helperPath (Join-Path $work ("skylyrics-helper.old.{0}.ps1" -f [DateTime]::Now.Ticks))
+    Copy-Item $newHelper $helperPath -Force
+    Unblock-File $helperPath
+    Copy-Item $receiptPath (Join-Path $work ("skylyrics-install.old.{0}.json" -f [DateTime]::Now.Ticks))
+    [ordered]@{
+        Owner = 'SkyLyrics'
+        Version = $tag
+        InstalledHash = Get-Sha $sdl
+        RealHash = $receipt.RealHash
+        Date = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    } | ConvertTo-Json | Set-Content $receiptPath -Encoding utf8
+    Emit "U`t2`t$tag"
+}
+
 function IsPlaying($x) { "$($x.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing' }
 
 # Windows' "current" session jumps to any browser video; prefer a playing music player, then
@@ -236,6 +350,10 @@ $s = $null
 while ($true) {
     try {
         if ($ParentPid -and ($tick % 8 -eq 0) -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+        if ($UpdateMode -gt 0 -and $tick -eq 240) {   # ~1 min after start, once
+            try { Check-Update } catch { Emit "X`tupdate check: $(Clean $_.Exception.Message)" }
+            $w.Flush()
+        }
         if ($tick % 4 -eq 0 -or -not $s) { $s = Pick-Session $s }
         if (-not $s) {
             if ($key -ne '') { $key = ''; Emit "T`t`t"; Emit "E`t0" }

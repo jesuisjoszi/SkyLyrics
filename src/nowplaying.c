@@ -31,6 +31,10 @@ static double g_qpcToMs;
 static HANDLE g_job;
 #endif
 static volatile LONG g_started;
+static volatile LONG g_upd;           // update news code for the render thread (0 = none)
+static wchar_t g_updVer[16];
+static int g_updMode;
+static char g_version[16];
 
 static double now_ms(void)
 {
@@ -138,9 +142,100 @@ static void handle_record(char *line)
     case 'X':
         sl_log("helper: %s", f[1] ? f[1] : "?");
         break;
+    case 'U':   // update check: code, version
+        if (f[1] && f[2] && !g_upd) {
+            int code = atoi(f[1]), i = 0;
+            for (; i < 15 && f[2][i]; i++) g_updVer[i] = (wchar_t)(unsigned char)f[2][i];
+            g_updVer[i] = 0;
+            sl_log("update: %d %s", code, f[2]);
+            InterlockedExchange(&g_upd, code);   // published after the version text
+        }
+        break;
     default:
         sl_log("helper said: %.200s", line);
     }
+}
+
+// Music pulse: the Windows output peak meter (no audio is captured), 30 times a second, only while
+// "Pulse with the music" is above 0. Beat = how far the peak jumps over the running level.
+static volatile LONG g_meterWant, g_meterStarted;
+static volatile float g_beat;
+#ifdef _WIN32
+#include <objbase.h>
+#include <mmdeviceapi.h>
+// IAudioMeterInformation (endpointvolume.h in mingw only forward-declares it): the methods we call, in order.
+typedef struct SlMeter SlMeter;
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(SlMeter *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(SlMeter *);
+    ULONG (STDMETHODCALLTYPE *Release)(SlMeter *);
+    HRESULT (STDMETHODCALLTYPE *GetPeakValue)(SlMeter *, float *);
+} SlMeterVtbl;
+struct SlMeter { const SlMeterVtbl *lpVtbl; };
+static DWORD WINAPI meter(void *arg)
+{
+    (void)arg;
+    static const GUID clsidEnum = { 0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E } };
+    static const GUID iidEnum = { 0xA95664D2, 0x9614, 0x4F35, { 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6 } };
+    static const GUID iidMeter = { 0xC02216F6, 0x8C67, 0x4B5B, { 0x9D, 0x00, 0xD0, 0x08, 0xE7, 0x3E, 0x00, 0x64 } };
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator *en = NULL;
+    if (FAILED(CoCreateInstance(&clsidEnum, NULL, CLSCTX_ALL, &iidEnum, (void **)&en))) {
+        sl_log("music pulse: no audio device list");
+        return 0;
+    }
+    SlMeter *m = NULL;
+    float avg = 0, env = 0;
+    for (unsigned t = 1;; t++) {
+        if (!g_meterWant) {
+            g_beat = 0;
+            if (m) { m->lpVtbl->Release(m); m = NULL; }
+            Sleep(250);
+            continue;
+        }
+        if (!m || t % 300 == 0) {   // every ~10 s: follow a new default output
+            if (m) { m->lpVtbl->Release(m); m = NULL; }
+            IMMDevice *d = NULL;
+            if (SUCCEEDED(en->lpVtbl->GetDefaultAudioEndpoint(en, eRender, eMultimedia, &d))) {
+                d->lpVtbl->Activate(d, &iidMeter, CLSCTX_ALL, NULL, (void **)&m);
+                d->lpVtbl->Release(d);
+            }
+            if (!m) { g_beat = 0; Sleep(1000); continue; }
+        }
+        float pk = 0;
+        if (FAILED(m->lpVtbl->GetPeakValue(m, &pk))) { m->lpVtbl->Release(m); m = NULL; continue; }
+        avg += (pk - avg) * 0.02f;              // running level (~1.5 s)
+        float hit = (pk - avg * 1.15f) * 4.0f;  // a jump over it = a beat
+        env = hit > env ? hit : env * 0.86f;
+        g_beat = env < 0 ? 0 : env > 1 ? 1 : env;
+        Sleep(33);
+    }
+}
+#endif
+
+void np_pulse(int on)
+{
+    if (g_meterWant != on) InterlockedExchange(&g_meterWant, on);
+#ifdef _WIN32
+    if (on && !g_meterStarted && !InterlockedExchange(&g_meterStarted, 1)) {
+        HANDLE t = CreateThread(NULL, 0, meter, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+    }
+#else
+    (void)g_meterStarted;   // no sound meter on Linux yet: np_beat stays 0
+#endif
+}
+
+float np_beat(void) { return g_beat; }
+
+int np_update(wchar_t *ver, int cap)
+{
+    if (!g_upd) return 0;   // every frame: one read, no lock
+    int code = (int)InterlockedExchange(&g_upd, 0);
+    int i = 0;
+    for (; i < cap - 1 && g_updVer[i]; i++) ver[i] = g_updVer[i];
+    ver[i] = 0;
+    return code;
 }
 
 #ifdef _WIN32
@@ -170,8 +265,8 @@ static HANDLE spawn(HANDLE *readEnd)
     sl_path(helper, L"skylyrics-helper.ps1");
     _snwprintf(cmd, 3 * MAX_PATH,
         L"\"%ls\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive "
-        L"-ExecutionPolicy Bypass -File \"%ls\" -ParentPid %lu",
-        sys, helper, GetCurrentProcessId());
+        L"-ExecutionPolicy Bypass -File \"%ls\" -ParentPid %lu -UpdateMode %d -Version %hs",
+        sys, helper, GetCurrentProcessId(), g_updMode, g_version);
     cmd[3 * MAX_PATH - 1] = 0;
 
     PROCESS_INFORMATION pi;
@@ -196,11 +291,12 @@ static pid_t spawn(int *readEnd)
     int fd[2];
     if (pipe2(fd, O_CLOEXEC)) return 0;
     wchar_t w[MAX_PATH];
-    char helper[MAX_PATH * 4], pid[16];
+    char helper[MAX_PATH * 4], pid[16], mode[8];
     sl_path(w, L"skylyrics-helper.py");
     sl_utf8(w, -1, helper, sizeof helper);
     snprintf(pid, sizeof pid, "%d", (int)getpid());
-    char *argv[] = { "python3", "-I", helper, "--parent-pid", pid, NULL };
+    snprintf(mode, sizeof mode, "%d", g_updMode);
+    char *argv[] = { "python3", "-I", helper, "--parent-pid", pid, "--update-mode", mode, "--version", g_version, NULL };
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
@@ -280,9 +376,11 @@ static void *reader(void *arg)
     }
 }
 
-void np_start(void)
+void np_start(int updateMode, const char *version)
 {
     if (InterlockedExchange(&g_started, 1)) return;
+    g_updMode = updateMode;
+    snprintf(g_version, sizeof g_version, "%s", version);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_qpcToMs = 1000.0 / (double)f.QuadPart;

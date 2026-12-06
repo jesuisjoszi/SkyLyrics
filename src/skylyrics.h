@@ -9,7 +9,11 @@
 void sl_log(const char *fmt, ...);                 // startup / error lines, capped
 void sl_path(wchar_t *out, const wchar_t *file);  // file next to our SDL3.dll
 
-void np_start(void);                               // starts the hidden helper (once)
+// Starts the hidden helper (once). updateMode 0 = no update check, 1 = tell, 2 = install.
+void np_start(int updateMode, const char *version);
+// Update news, given once: 0 = none, 1 = newer version out, 2 = installed for the next start,
+// 3 = newer version does not fit this game. ver = that version.
+int np_update(wchar_t *ver, int cap);
 // Index of the lyric line to show now, or -1 (nothing / paused / no lyrics).
 // *serial changes whenever the lyric set changes. *progress = 0..1 through the line (until
 // the next one), *sinceMs = time since the line started.
@@ -22,7 +26,9 @@ void np_track(wchar_t *buf, int cap);              // "Artist – Title" or empt
 void np_info(wchar_t *title, wchar_t *artist, wchar_t *art, int cap, unsigned *serial, int *playing);
 unsigned np_info_serial(int *playing);
 float np_song_progress(void);                      // 0..1 through the song, -1 = unknown
-void np_open_url(const wchar_t *url);              // in the default browser (menu help link)
+void np_open_url(const wchar_t *url);
+void np_pulse(int on);                             // music pulse wanted (starts the sound meter once)
+float np_beat(void);                               // 0..1 beat now (0 on Linux / no sound)              // in the default browser (menu help link)
 
 #include <stdbool.h>
 HMODULE sl_real_module(void);                      // SDL3_real.dll / the renamed libSDL3.so (loaded on first use)
