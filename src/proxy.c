@@ -21,7 +21,7 @@
 #include <sys/stat.h>
 #endif
 
-#define SL_VERSION "0.1.3"
+#define SL_VERSION "0.1.2"
 #define SETTINGS_VERSION 2
 
 // ---------------------------------------------------------------- SDL side
