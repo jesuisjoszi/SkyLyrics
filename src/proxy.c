@@ -8,7 +8,7 @@
 // SDL, i.e. through Aurora when it is installed.
 //
 // Sky: the game's sky program is found by its fragment shader source (uStarsTexture);
-// its uMVPMatrix is captured from glProgramUniformMatrix4fv, and right after each sky
+// its uMVPMatrix is captured from glProgramUniformMatrix4fv or glUniformMatrix4fv, and right after each sky
 // draw we draw one textured quad as a direction (w = 0), so it sits on the sky dome and
 // is covered by terrain exactly like the sky. Screen line and menu: drawn at SwapWindow.
 #include "skylyrics.h"
@@ -596,7 +596,6 @@ static GLuint g_curProg;
 static float g_mvp[16];
 static bool g_haveMvp;
 static unsigned g_frame, g_skyFrame = 0xFFFFFFF0u;
-static int g_skyDrawsThisFrame;
 
 static bool has_marker(const char *s, GLint len)
 {
@@ -640,22 +639,14 @@ static void APIENTRY hk_glAttachShader(GLuint prog, GLuint sh)
 static GLint APIENTRY hk_glGetUniformLocation(GLuint prog, const GLchar *name)
 {
     GLint loc = glGetUniformLocation_(prog, name);
-    if (prog && prog == g_skyProg && name && !strcmp(name, "uMVPMatrix")) {
-        g_skyMvpLoc = loc;
-        sl_log("sky uMVPMatrix location: %d", loc);
-    }
-    if (prog && prog == g_skyProg && name && !strcmp(name, "uCameraPosition")) {
-        g_skyCamLoc = loc;
-        sl_log("sky uCameraPosition location: %d", loc);
-    }
+    if (prog && prog == g_skyProg && name && !strcmp(name, "uMVPMatrix")) g_skyMvpLoc = loc;
+    if (prog && prog == g_skyProg && name && !strcmp(name, "uCameraPosition")) g_skyCamLoc = loc;
     return loc;
 }
 
 static void cam_seen(GLfloat x, GLfloat y, GLfloat z)
 {
-    static bool logged;
     g_camW[0] = x; g_camW[1] = y; g_camW[2] = z;
-    if (!logged) { logged = true; sl_log("camera position: %.1f %.1f %.1f", x, y, z); }
     g_haveCamW = true;
 }
 
@@ -683,14 +674,24 @@ static void APIENTRY hk_glUniform3f(GLint loc, GLfloat x, GLfloat y, GLfloat z)
     glUniform3f_(loc, x, y, z);
 }
 
+static void mvp_seen(GLboolean tr, const GLfloat *v)
+{
+    for (int c = 0; c < 4; c++)
+        for (int r = 0; r < 4; r++) g_mvp[c * 4 + r] = tr ? v[r * 4 + c] : v[c * 4 + r];
+    g_haveMvp = true;
+}
+
 static void APIENTRY hk_glProgramUniformMatrix4fv(GLuint prog, GLint loc, GLsizei count, GLboolean tr, const GLfloat *v)
 {
-    if (prog == g_skyProg && loc >= 0 && loc == g_skyMvpLoc && v && count >= 1) {
-        for (int c = 0; c < 4; c++)
-            for (int r = 0; r < 4; r++) g_mvp[c * 4 + r] = tr ? v[r * 4 + c] : v[c * 4 + r];
-        g_haveMvp = true;
-    }
+    if (prog == g_skyProg && loc >= 0 && loc == g_skyMvpLoc && v && count >= 1) mvp_seen(tr, v);
     glProgramUniformMatrix4fv_(prog, loc, count, tr, v);
+}
+
+static void APIENTRY hk_glUniformMatrix4fv(GLint loc, GLsizei count, GLboolean tr, const GLfloat *v)
+{
+    // The release client sets the sky MVP on the bound program instead
+    if (g_curProg && g_curProg == g_skyProg && loc >= 0 && loc == g_skyMvpLoc && v && count >= 1) mvp_seen(tr, v);
+    glUniformMatrix4fv_(loc, count, tr, v);
 }
 
 static void APIENTRY hk_glUseProgram(GLuint prog)
@@ -1847,7 +1848,6 @@ static void menu_render(float s)
     ui_rect(0, 0, MENU_W, MENU_H, 20, 0, RGB(26, 20, 16), 200);
     ui_rect(0, 0, MENU_W, MENU_H, 20, 1.2f, WARM, 46);
 
-    // Header: emblem, name, search, help, close
     ui_rect(MENU_PAD, HDR_Y0, MENU_PAD + 44, HDR_Y1, 12, 0, GOLD, 255);
     ui_text(F_ICONT, L"\xEC4F", MENU_PAD, HDR_Y0, MENU_PAD + 44, HDR_Y1, INK, 255, DT_CENTER | DT_VCENTER);
     ui_text(F_TITLE, L"SkyLyrics", MENU_PAD + 58, HDR_Y0 - 3, SEARCH_X0 - 12, HDR_Y0 + 27, TEXT, 255, DT_VCENTER);
@@ -1871,7 +1871,6 @@ static void menu_render(float s)
     ui_rect(ccx - 20, ccy - 20, ccx + 20, ccy + 20, 20, 0, WHITE, 16);
     ui_text(F_ICONS, L"\xE8BB", ccx - 20, ccy - 20, ccx + 20, ccy + 20, TEXT, 255, DT_CENTER | DT_VCENTER);
 
-    // Tabs: rounded tiles in their colour, the name under each, the open one lit
     for (int i = 0; i < TAB_COUNT; i++) {
         float x = COL_X0 + i * TAB_SLOT, cx = x + TAB_SLOT / 2.0f, tx0 = cx - 28, tx1 = cx + 28, ty0 = TAB_Y, ty1 = TAB_Y + TILE;
         g_tabX0[i] = (int)x;
@@ -1893,7 +1892,6 @@ static void menu_render(float s)
         if (on) ui_rect(cx - 14, ty1 + 27, cx + 14, ty1 + 30, 1.5f, 0, GOLD, 255);
     }
 
-    // Now playing (right of the tabs)
     wchar_t track[256];
     np_track(track, 256);
     ui_rect(SIDE_X0, NP_Y0, SIDE_X1, NP_Y1, 14, 0, BLACK, 70);
@@ -1905,7 +1903,6 @@ static void menu_render(float s)
         NP_Y1 - 8, track[0] ? TEXT : MUTED, 255, DT_VCENTER);
     ui_rect(COL_X0, LIST_Y - 12.5f, SIDE_X1, LIST_Y - 11.5f, 0, 0, WHITE, 16);
 
-    // Settings list, in sections
     const Row *rows[ROW_COUNT];
     int n = menu_items(rows);
     COLORREF tc = g_search[0] ? GOLD : TABCOL[g_menuTab];
@@ -2027,7 +2024,6 @@ static void menu_render(float s)
     ui_rect(SIDE_X0, PV_Y0, SIDE_X1, PV_Y1, 14, 1, WHITE, 16);
     ui_text(F_SMALLB, TR(L"Preview", L"Podgląd"), SIDE_X0 + 16, PV_Y0 + 10, SIDE_X1 - 16, PV_Y0 + 32, SUB, 255, DT_VCENTER);
 
-    // What the pointed-at setting does
     ui_rect(SIDE_X0, DESC_Y0, SIDE_X1, DESC_Y1, 14, 0, BLACK, 70);
     ui_rect(SIDE_X0, DESC_Y0, SIDE_X1, DESC_Y1, 14, 1, WHITE, 14);
     const Row *hint = g_hover >= 0 && g_hover < n ? rows[g_hover] : g_menuSel >= 0 && g_menuSel < n ? rows[g_menuSel] : NULL;
@@ -2043,7 +2039,6 @@ static void menu_render(float s)
             SIDE_X0 + 16, DESC_Y0 + 44, SIDE_X1 - 16, DESC_Y1 - 10, SUB, 255);
     }
 
-    // Footer: the keys
     wchar_t keyName[32] = L"Insert", help[200];
     if (S.menuKey != VK_INSERT) {
 #ifdef _WIN32
@@ -3162,9 +3157,6 @@ static void world_draw(void)
         cam[k] = (t[0][0] * (t[1][1] * t[2][2] - t[1][2] * t[2][1]) - t[0][1] * (t[1][0] * t[2][2] - t[1][2] * t[2][0]) +
             t[0][2] * (t[1][0] * t[2][1] - t[1][1] * t[2][0])) / det;
     }
-    static bool logged;
-    if (!logged) { logged = true; sl_log("world mode: sky scale %.4f, camera in sky space %.3f %.3f %.3f", s, cam[0], cam[1], cam[2]); }
-
     if (S.worldFollow == FOLLOW_WORLD && g_haveCamW) { world_anchored(cam, s); return; }
     static bool noCam;
     if (S.worldFollow == FOLLOW_WORLD && !noCam) { noCam = true; sl_log("world anchor: no camera position from the sky, gliding instead"); }
@@ -3216,7 +3208,6 @@ static void world_draw(void)
 static void sky_after_draw(void)
 {
     g_skyFrame = g_frame;
-    g_skyDrawsThisFrame++;
     static bool logged;
     if (!logged && g_ready) {
         logged = true;
@@ -3360,7 +3351,6 @@ static void keys(double now)
         else if (left) menu_key(80, held, now);
         else if (right) menu_key(79, held, now);
     }
-    // Optional quick keys (0 = off in settings.ini).
     if (key_hit(S.toggleKey, front, false, now, NULL)) {
         S.mode = (S.mode + 1) % MODE_COUNT;
         settings_save();
@@ -3402,10 +3392,6 @@ static void frame(SDL_Window *win)
 {
     double now = now_ms(), dt = g_lastMs ? (now - g_lastMs) / 1000.0 : 0.0;
     g_lastMs = now;
-
-    static int skyFrames;
-    if (g_skyDrawsThisFrame && ++skyFrames == 120) sl_log("sky draws per frame in world: %d", g_skyDrawsThisFrame);
-    g_skyDrawsThisFrame = 0;
 
     keys(now);
     np_pulse(S.pulse > 0);
@@ -3616,7 +3602,6 @@ static void frame(SDL_Window *win)
             draw_screen(sw, sh, &pb, NULL, clip);
         }
     }
-    // The track line in the menu changes with the music.
     static unsigned lastSerial;
     if (g_menuOpen && g_shownSerial != lastSerial) g_menuDirty = true;
     lastSerial = g_shownSerial;
@@ -3687,6 +3672,7 @@ SDL_FunctionPointer SDL_GL_GetProcAddress(const char *proc)
     WRAP(glAttachShader)
     WRAP(glGetUniformLocation)
     WRAP(glProgramUniformMatrix4fv)
+    WRAP(glUniformMatrix4fv)
     WRAP(glUseProgram)
     WRAP(glDrawElements)
     WRAP(glDrawArrays)
