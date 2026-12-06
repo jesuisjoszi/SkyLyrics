@@ -142,8 +142,9 @@ When a song has word timing the words follow it exactly; otherwise the words are
 | Scattered | Words assembling in mint colours |
 
 **Colours** (Look > Colours): White, Sunset, Ocean, Aurora, Fire, Candy, Gold, Mint, Lavender, Rose,
-Ice, Lime, and *From the album cover*, which picks the main and accent colour from the cover of the
-song that is playing.
+Ice, Lime, Synthwave, Forest, *From the album cover*, which picks the main and accent colour from the
+cover of the song that is playing, and *Rainbow (every word)*: every word gets its own colour, the
+colours flow slowly and jump on each beat when Pulse with the music is on.
 
 **Fonts** (Look > Font): Segoe UI, Bahnschrift, Georgia, Trebuchet MS, Arial, Impact, Segoe Print,
 Segoe Script, Comic Sans MS, Consolas, Gabriola (shipped with Windows 10 / 11), Lexend and Noto Sans
@@ -165,6 +166,7 @@ search box at the top finds a setting by name. Changes apply at once and are sav
 | This song only | -5000 to +5000 ms | Extra timing for the song playing now, remembered and used every time it plays again (added to Timing) |
 | In the main menu and loading | on / off | Lyrics outside a world too (off by default) |
 | Look in the menu | 5 looks | How the lyrics look in the main menu and while loading |
+| Language | Auto / English / Polski | Language of the menu and messages; Auto follows your system |
 | Updates | Off / Only tell me / Install by itself | Looks for a new SkyLyrics on GitHub about a minute after the game starts (at most every 6 hours). *Install by itself* checks the download, makes sure it fits your game and swaps it in; the new version runs from the next game start. Off by default. On Linux it only tells you. |
 
 **Look**
@@ -173,7 +175,7 @@ search box at the top finds a setting by name. Changes apply at once and are sav
 | --- | --- | --- |
 | Preset | My presets 1-5 + 12 looks | Pick one from the list, see above |
 | Style | 27 styles | How the line appears and moves |
-| Colours | 13 palettes | Main and accent colour |
+| Colours | 16 palettes | Main and accent colour; Rainbow colours every word |
 | Font / Weight / Capitals | | Typeface, boldness, CAPITAL LETTERS |
 | Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |
 | Particles | Off / Notes / Stars / Notes and stars / Hearts / Sparkles / Confetti / Snow / Everything | Little things around the text: rising notes, stars or hearts, sparkles twinkling over the words, confetti shot up on each new line, falling snow |

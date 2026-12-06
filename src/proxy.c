@@ -21,7 +21,7 @@
 #include <sys/stat.h>
 #endif
 
-#define SL_VERSION "0.1.1"
+#define SL_VERSION "0.1.2"
 #define SETTINGS_VERSION 2
 
 // ---------------------------------------------------------------- SDL side
@@ -83,7 +83,8 @@ void sl_log(const char *fmt, ...)
 }
 
 // ---------------------------------------------------------------- texts (en / pl)
-static bool g_pl;   // Windows UI language is Polish
+static bool g_pl, g_sysPl;   // menu in Polish / the system language is Polish
+static void lang_apply(void);
 #define TR(en, pl) (g_pl ? (pl) : (en))
 
 // Stored by id in settings.ini, so the order may change.
@@ -109,8 +110,9 @@ static const wchar_t *STYLE_PL[STYLE_COUNT] = {
     L"Wir", L"Schody", L"Jedno słowo", L"Stos", L"Drżące słowa", L"Falujące słowa", L"Najazd",
     L"Kołyszące się słowa" };
 
-#define PALETTE_COUNT 12
-static const float PALETTES[PALETTE_COUNT][6] = {   // main colour, accent colour
+#define PALETTE_COUNT 12   // plain palettes; then album (12), rainbow (13), synthwave (14), forest (15)
+#define PAL_TOTAL 16
+static const float PALETTES[PAL_TOTAL][6] = {   // main colour, accent colour
     { 1.00f, 1.00f, 1.00f, 0.70f, 0.82f, 1.00f },   // White
     { 1.00f, 0.75f, 0.35f, 1.00f, 0.35f, 0.55f },   // Sunset
     { 0.45f, 0.90f, 1.00f, 0.20f, 0.45f, 1.00f },   // Ocean
@@ -123,14 +125,19 @@ static const float PALETTES[PALETTE_COUNT][6] = {   // main colour, accent colou
     { 1.00f, 0.70f, 0.75f, 0.90f, 0.30f, 0.40f },   // Rose
     { 0.85f, 0.95f, 1.00f, 0.50f, 0.75f, 1.00f },   // Ice
     { 0.80f, 1.00f, 0.40f, 0.30f, 0.90f, 0.30f },   // Lime
+    { 1.00f, 1.00f, 1.00f, 0.70f, 0.82f, 1.00f },   // (album: g_album is used)
+    { 1.00f, 1.00f, 1.00f, 1.00f, 0.60f, 0.90f },   // Rainbow: words get their own hue; this is for the rest
+    { 1.00f, 0.45f, 0.85f, 0.30f, 0.90f, 1.00f },   // Synthwave
+    { 0.70f, 0.92f, 0.45f, 0.95f, 0.75f, 0.35f },   // Forest
 };
+#define PAL_RAINBOW 13
 #define PAL_ALBUM PALETTE_COUNT   // colours taken from the album cover
-static const wchar_t *PALETTE_EN[PALETTE_COUNT + 1] = {
+static const wchar_t *PALETTE_EN[PAL_TOTAL] = {
     L"White", L"Sunset", L"Ocean", L"Aurora", L"Fire", L"Candy", L"Gold", L"Mint",
-    L"Lavender", L"Rose", L"Ice", L"Lime", L"From the album cover" };
-static const wchar_t *PALETTE_PL[PALETTE_COUNT + 1] = {
+    L"Lavender", L"Rose", L"Ice", L"Lime", L"From the album cover", L"Rainbow (every word)", L"Synthwave", L"Forest" };
+static const wchar_t *PALETTE_PL[PAL_TOTAL] = {
     L"Biały", L"Zachód słońca", L"Ocean", L"Zorza", L"Ogień", L"Cukierek", L"Złoty", L"Miętowy",
-    L"Lawenda", L"Róża", L"Lód", L"Limonka", L"Z okładki albumu" };
+    L"Lawenda", L"Róża", L"Lód", L"Limonka", L"Z okładki albumu", L"Tęcza (każde słowo)", L"Synthwave", L"Las" };
 static float g_album[6] = { 1, 1, 1, 0.70f, 0.82f, 1 };   // filled from the cover (album_update)
 
 // Lyric fonts (all ship with Windows 10 / 11) and weights.
@@ -218,7 +225,7 @@ static struct {
     int skyElevation, skySize, skyBrightness, screenY, screenSize;
     int worldDistance, worldHeight, worldSize, worldWalls;   // height in 0.1 blocks
     int nextLine, background, bgOpacity, widget, widgetCorner, widgetSize, widgetCover;
-    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetStyle, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep, wrap, particles, worldOld, updates, pulse;
+    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetStyle, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep, wrap, particles, worldOld, updates, pulse, lang;
     wchar_t font[64];
 } S;
 static wchar_t g_ini[MAX_PATH];
@@ -289,6 +296,7 @@ static void settings_save(void)
     ini_put(L"WorldOldLineMs", S.worldOld);
     ini_put(L"AutoUpdate", S.updates);
     ini_put(L"MusicPulse", S.pulse);
+    ini_put(L"Language", S.lang);
     ini_put(L"PresetPick", g_pick);
     ini_put(L"MenuKey", S.menuKey);
     ini_put(L"ToggleKey", S.toggleKey);
@@ -407,7 +415,7 @@ static void settings_read(void)
     S.mode = MODE_SKY;
     for (int i = 0; i < MODE_COUNT; i++) if (!_wcsicmp(mode, MODE_IDS[i])) S.mode = i;
     S.style = ini_int(L"Style", 0, 0, STYLE_COUNT - 1);
-    S.palette = ini_int(L"Palette", 0, 0, PALETTE_COUNT);
+    S.palette = ini_int(L"Palette", 0, 0, PAL_TOTAL - 1);
     S.menuKey = ini_int(L"MenuKey", VK_INSERT, 1, 254);
     // Virtual-key codes; 0 = off. v1 (0.1.0) bound F7/F8/F9, which Hytale uses itself.
     S.toggleKey = version < 2 ? 0 : ini_int(L"ToggleKey", 0, 0, 254);
@@ -454,6 +462,7 @@ static void settings_read(void)
     S.lobby = ini_int(L"MenuLyrics", 0, 0, 1);
     S.lobbyLook = ini_int(L"MenuLyricsLook", 0, 0, LOBBY_COUNT - 1);
     S.pulse = ini_int(L"MusicPulse", 0, 0, 100);
+    S.lang = ini_int(L"Language", 0, 0, 2);
 }
 
 // ---------------------------------------------------------------- GL
@@ -541,6 +550,7 @@ typedef char GLchar;
     X(void, glUniform2f, (GLint, GLfloat, GLfloat)) \
     X(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
     X(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
+    X(void, glUniform1fv, (GLint, GLsizei, const GLfloat *)) \
     X(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
     X(void, glGenVertexArrays, (GLsizei, GLuint *)) \
     X(void, glBindVertexArray, (GLuint)) \
@@ -731,6 +741,7 @@ static const char *FS =
     "uniform float uBright; uniform float uAlpha; uniform float uOutline; uniform float uGlow;\n"
     "uniform float uTime; uniform float uProgress; uniform float uSince; uniform float uAspect;\n"
     "uniform vec2 uUVOff; uniform vec4 uBars; uniform vec4 uProgRect; uniform float uProgVal;\n"
+    "uniform int uRainbow; uniform int uWordN; uniform float uWordX[32]; uniform float uHueOff;\n"
     "in vec2 vUV; layout(location = 0) out vec4 oColor;\n"
     "float S(vec2 uv) {\n"
     "  if (uv.x < uSub.x || uv.y < 0.0 || uv.x > uSub.y || uv.y > 1.0) return 0.0;\n"
@@ -780,6 +791,14 @@ static const char *FS =
     "  if (uStyle == 6) base = mix(uColA, uColB, x);\n"                                  // gradient
     "  if (uStyle == 8) base = uColA + vec3(0.9) * (1.0 - smoothstep(0.0, 0.12, abs(x - (fract(t * 0.35) * 1.6 - 0.3))));\n"
     "  if (uStyle == 13) base = mix(vec3(0.2, 1.0, 0.6), vec3(0.65, 0.35, 1.0), 0.5 + 0.5 * sin(x * 6.0 - t * 1.5 + uv.y * 2.0));\n"
+    // Rainbow colours, main line only (next / previous line, particles and single words have
+    // another uUVOff or uSub). uWordX = borders between words; uWordN < 0: no borders, flow by x.
+    "  if (uRainbow == 1 && uUVOff.y == 0.0 && uSub == vec2(0.0, 1.0)) {\n"
+    "    float k = 0.0;\n"
+    "    for (int i = 0; i < 32; i++) { if (i >= uWordN) break; if (x > uWordX[i]) k += 1.0; }\n"
+    "    vec3 h = 0.15 + 0.85 * hue(uWordN >= 0 ? k * 0.137 + uHueOff : x * 0.8 + uHueOff);\n"
+    "    base = uStyle == 2 && x >= uProgress ? h * 0.6 : h;\n"
+    "  }\n"
     "  float al; vec3 col;\n"
     "  if (uStyle == 7) {\n"                                                              // neon tube
     "    float g = B(uv) * (0.95 + 0.05 * sin(t * 23.0) * sin(t * 7.0)) * 0.6, rim = o * 0.8;\n"
@@ -855,6 +874,7 @@ static const char *FS =
 #define WID_TEX_H 448
 static bool g_glTried, g_ready;
 static GLuint g_prog, g_vao, g_tex, g_menuTex, g_widTex;
+static GLint u_rainbow, u_wordn, u_wordx, u_hueoff;
 static GLint u_prect, u_pval, u_uvoff, u_bars, u_glow, u_sub, u_sky, u_rect, u_mvp, u_expand, u_c, u_r, u_u, u_z, u_tex, u_uvmax, u_texel, u_style, u_menu,
     u_colA, u_colB, u_bright, u_alpha, u_outline, u_time, u_progress, u_since, u_aspect;
 static int g_textW, g_textH;          // size of the text in the texture, 0 = nothing
@@ -941,6 +961,7 @@ static void gl_init(void)
     LOC(u_texel, "uTexel") LOC(u_style, "uStyle") LOC(u_menu, "uMenu") LOC(u_colA, "uColA")
     LOC(u_colB, "uColB") LOC(u_bright, "uBright") LOC(u_alpha, "uAlpha") LOC(u_outline, "uOutline")
     LOC(u_time, "uTime") LOC(u_progress, "uProgress") LOC(u_since, "uSince") LOC(u_aspect, "uAspect")
+    LOC(u_rainbow, "uRainbow") LOC(u_wordn, "uWordN") LOC(u_wordx, "uWordX") LOC(u_hueoff, "uHueOff")
     glUseProgram_(g_prog);
     glUniform1i_(u_tex, 15);
     glUseProgram_((GLuint)prevProg);
@@ -1250,6 +1271,9 @@ static const Row ROWS[] = {
       L"Opens the folder for your own .lrc files. Name them \"Artist - Title.lrc\": they are used before any website.",
       L"Otwiera folder na własne pliki .lrc. Nazwij je „Wykonawca - Tytuł.lrc”: mają pierwszeństwo przed stronami." },
     HEAD(0, L"SkyLyrics", L"SkyLyrics"),
+    { 0, K_SEGMENT, L"Language", L"Język", &S.lang, 0, 2, 1, NULL, NULL,
+      L"Language of this menu and the messages. Auto follows your system language.",
+      L"Język tego menu i komunikatów. Auto: taki jak język systemu." },
     { 0, K_SEGMENT, L"Updates", L"Aktualizacje", &S.updates, 0, UPDATE_COUNT - 1, 1, NULL, NULL,
       L"Looks for a new SkyLyrics on GitHub when the game starts. Tell me: a note in the game. Install: checked, installed, and used from the next start.",
       L"Szuka nowego SkyLyrics na GitHubie przy starcie gry. Powiedz: informacja w grze. Instaluj: sprawdza, instaluje i działa od następnego startu." },
@@ -1267,9 +1291,9 @@ static const Row ROWS[] = {
     HEAD(1, L"Text", L"Tekst"),
     { 1, K_CHOICE, L"Style", L"Styl", &S.style, 0, STYLE_COUNT - 1, 1, NULL, NULL,
       L"How the line appears and moves.", L"Jak linijka się pojawia i porusza." },
-    { 1, K_CHOICE, L"Colours", L"Kolory", &S.palette, 0, PALETTE_COUNT, 1, NULL, NULL,
-      L"Main and accent colour of the text. The last one takes them from the album cover.",
-      L"Główny i dodatkowy kolor tekstu. Ostatni bierze je z okładki albumu." },
+    { 1, K_CHOICE, L"Colours", L"Kolory", &S.palette, 0, PAL_TOTAL - 1, 1, NULL, NULL,
+      L"Main and accent colour of the text. From the album cover takes them from the cover. Rainbow gives every word its own colour; the colours flow, and jump on the beat when Pulse with the music is on.",
+      L"Główny i dodatkowy kolor tekstu. Z okładki albumu bierze je z okładki. Tęcza daje każdemu słowu własny kolor; kolory płyną i przeskakują w rytm, gdy włączony jest puls w rytm muzyki." },
     { 1, K_CHOICE, L"Font", L"Czcionka", &S.fontId, 0, FONT_COUNT - 1, 1, NULL, NULL,
       L"Typeface of the lyrics.", L"Krój pisma tekstu piosenki." },
     { 1, K_CHOICE, L"Weight", L"Grubość", &S.fontWeight, 0, WEIGHT_COUNT - 1, 1, NULL, NULL,
@@ -1516,12 +1540,13 @@ static bool my_preset_load(int slot)
     wchar_t keep[MAX_PATH], path[MAX_PATH];
     my_preset_path(path, slot);
     if (!file_exists(path)) return false;
-    int updates = S.updates;   // the update choice is not a look: it stays
+    int updates = S.updates, lang = S.lang;   // the update choice and the language are not a look: they stay
     wcscpy(keep, g_ini);
     wcscpy(g_ini, path);
     settings_read();
     wcscpy(g_ini, keep);
     S.updates = updates;
+    S.lang = lang;
     settings_save();
     font_reset();
     g_ancOk = g_prevOk = false;
@@ -1579,6 +1604,7 @@ static void row_changed(const Row *r)
         return;
     }
     if (r->v == &g_nameRow) return;
+    if (r->v == &S.lang) { lang_apply(); return; }
     if (r->v != &g_songOff && r->v != &S.offsetMs && r->v != &S.updates) g_pick = -1;   // changed by hand
     if (r->v == &S.worldFollow || r->v == &S.worldDistance || r->v == &S.worldHeight ||
                r->v == &S.worldPlace || r->v == &S.worldSpread) {
@@ -1760,6 +1786,7 @@ static void ui_wrap(HFONT f, const wchar_t *t, float x0, float y0, float x1, flo
 static void seg_label(const Row *r, int i, wchar_t *out, int cap)
 {
     if (r->v == &S.updates) _snwprintf(out, cap, L"%ls", TR(UPDATE_SHORT_EN, UPDATE_SHORT_PL)[i]);
+    else if (r->v == &S.lang) _snwprintf(out, cap, L"%ls", i == 0 ? L"Auto" : i == 1 ? L"English" : L"Polski");
     else _snwprintf(out, cap, L"%d", i + 1);
     out[cap - 1] = 0;
 }
@@ -1782,7 +1809,7 @@ static int drop_box(const Row *r, int at, float *x0, float *y0, float *x1, float
 {
     int cnt = r->hi - r->lo + 1, vis = cnt < DROP_VIS ? cnt : DROP_VIS;
     float h = vis * OPT_H + 8, ry0 = LIST_Y + at * ROW_H - g_scroll, ry1 = ry0 + ROW_H - 4;
-    *y0 = ry1 + 4 + h <= MENU_H - 8 ? ry1 + 4 : ry0 - 4 - h;
+    *y0 = ry1 + 4 + h <= FOOT_Y - 4 ? ry1 + 4 : ry0 - 4 - h;   // never over the key help footer
     if (*y0 < 8) *y0 = 8;
     *y1 = *y0 + h;
     *x0 = CTRL_X0;
@@ -2086,6 +2113,8 @@ static void search_changed(void)
 
 // SDL scancodes: Right 79, Left 80, Down 81, Up 82, Enter 40 / 88, Esc 41, Backspace 42.
 static void name_commit(void);
+
+static void lang_apply(void) { g_pl = S.lang == 0 ? g_sysPl : S.lang == 2; }
 
 static void menu_key(int sc, int boost, double now)
 {
@@ -2459,6 +2488,16 @@ static void album_update(const wchar_t *art)
 #endif
 }
 
+static float g_hueBeat;   // Rainbow: every strong beat moves the colours on
+static float hue_off(void) { return (float)fmod((g_lastMs - g_startMs) / 1000.0 * 0.06 + g_hueBeat, 1.0); }
+static void hue3(float h, float *out)   // the shader's hue(), brightened like the rainbow words
+{
+    for (int i = 0; i < 3; i++) {
+        float v = fabsf(fmodf(h + (i == 0 ? 0.0f : i == 1 ? 2.0f / 3.0f : 1.0f / 3.0f) + 10.0f, 1.0f) * 6.0f - 3.0f) - 1.0f;
+        out[i] = 0.15f + 0.85f * (v < 0 ? 0 : v > 1 ? 1 : v);
+    }
+}
+
 static const float *pal_now(void) { return S.palette == PAL_ALBUM ? g_album : PALETTES[S.palette]; }
 
 // ---------------------------------------------------------------- drawing
@@ -2519,6 +2558,16 @@ static void text_uniforms(void)
     glUniform3f_(u_colA, pal[0], pal[1], pal[2]);
     glUniform1f_(u_alpha, g_alpha);
     glUniform1f_(u_aspect, g_textH ? (float)g_textW / g_textH : 1.0f);
+    glUniform1i_(u_rainbow, S.palette == PAL_RAINBOW);
+    if (S.palette == PAL_RAINBOW) {
+        float bx[32];
+        int n = g_rowsK <= 1.01f ? (g_nw > 1 ? g_nw - 1 : 0) : -1;   // rows: word places unknown, flow by x
+        if (n > 32) n = 32;
+        for (int i = 0; i < n; i++) bx[i] = (g_w[i].x1 + g_w[i + 1].x0) * 0.5f / (float)(g_textW ? g_textW : 1);
+        if (n > 0) glUniform1fv_(u_wordx, n, bx);
+        glUniform1i_(u_wordn, n);
+        glUniform1f_(u_hueoff, hue_off());
+    }
 }
 
 // Our program must be bound (glUseProgram_) before this; sets the shared uniforms.
@@ -2590,7 +2639,11 @@ static void put_word(const Basis *b, const Word *w, float dx, float dy, float sc
     put3(u_r, r, ((w->x1 - w->x0) / 2 + 12) * k * scale);   // 12 px room for outline / glow
     put3(u_u, u, b->hh * scale);
     glUniform2f_(u_sub, (w->x0 - 12) / g_textW, (w->x1 + 12) / g_textW);
-    float dim = state == 0 ? 0.55f : 1.0f;
+    float dim = state == 0 ? 0.55f : 1.0f, rb[3];
+    if (S.palette == PAL_RAINBOW) {   // each word its own colour
+        hue3((float)(w - g_w) * 0.137f + hue_off(), rb);
+        pal = rb;
+    }
     if (state == 1) glUniform3f_(u_colA, 0.5f + pal[0] * 0.5f, 0.5f + pal[1] * 0.5f, 0.5f + pal[2] * 0.5f);
     else glUniform3f_(u_colA, pal[0] * dim, pal[1] * dim, pal[2] * dim);
     glUniform1i_(u_style, 0);
@@ -3357,6 +3410,9 @@ static void frame(SDL_Window *win)
     keys(now);
     np_pulse(S.pulse > 0);
     g_pulse = S.pulse ? np_beat() * S.pulse / 100.0f : 0;
+    static bool hueHeld;   // Rainbow: a strong beat moves the colours on
+    if (g_pulse > 0.5f && !hueHeld) { hueHeld = true; g_hueBeat = fmodf(g_hueBeat + 0.18f, 1.0f); }
+    else if (g_pulse < 0.25f) hueHeld = false;
 
     bool toasting = g_toastUntil > now, newLine = false;
     if (!toasting) {
@@ -3610,7 +3666,9 @@ bool SDL_GL_SwapWindow(SDL_Window *window)
         if (!lang || !lang[0]) lang = getenv("LANG");
         g_pl = lang && !strncmp(lang, "pl", 2);
 #endif
+        g_sysPl = g_pl;
         settings_load();
+        lang_apply();
         gl_init();
         np_start(S.updates, SL_VERSION);
     }
