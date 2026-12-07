@@ -1,8 +1,9 @@
 # SkyLyrics
 
 The lyrics of the music you play on your PC, live in Hytale: written in the sky, floating around you
-or as a line on screen. Synced line by line and word by word, with 27 styles, 12 presets, fonts,
-colours from the album cover and a now-playing panel.
+or as a line on screen. Synced line by line and word by word, with 27 styles, 12 ready-made looks and
+5 of your own presets, 17 colour sets (from the album cover, rainbow or any colour you pick), fonts,
+particles, a beat pulse and a now-playing panel.
 
 ![SkyLyrics under the aurora](docs/night.jpg)
 
@@ -71,8 +72,6 @@ Chosen in **General > Show lyrics**.
 ## Styles
 
 Chosen in **Look > Style**. The first 14 animate the whole line, the other 13 animate every word on its own.
-
-![The in-game menu](docs/menu.png)
 
 **Line styles**
 
@@ -155,6 +154,8 @@ Segoe Script, Comic Sans MS, Consolas, Gabriola (shipped with Windows 10 / 11), 
 
 ## Settings
 
+![The in-game menu](docs/menu.png)
+
 Every setting is in the in-game menu (Insert), grouped in sections on six tabs. Point at a setting
 and the card on the right tells you what it does; the preview above it shows your lyrics look. The
 search box at the top finds a setting by name. Changes apply at once and are saved. A setting that
@@ -167,33 +168,44 @@ open the menu.
 
 | Setting | Range | Description |
 | --- | --- | --- |
+| *Lyrics* | | |
 | Show lyrics | In the sky / Around you / On screen / Off | Where the lyrics show |
 | Timing (+ = earlier) | -5000 to +5000 ms | Moves the lyrics earlier or later when they do not match the song |
 | This song only | -5000 to +5000 ms | Extra timing for the song playing now, remembered and used every time it plays again (added to Timing) |
 | In the main menu and loading | on / off | Lyrics outside a world too (off by default) |
 | Look in the menu | 5 looks | How the lyrics look in the main menu and while loading |
+| *Own lyrics* | | |
+| My lyrics folder | button | Opens the folder for your own `.lrc` files, see [Where the lyrics come from](#where-the-lyrics-come-from) |
+| *SkyLyrics* | | |
 | Language | Auto / English / Polish | Language of the menu and messages; Auto follows your system |
 | Updates | Off / Only tell me / Install by itself | Looks for a new SkyLyrics on GitHub about a minute after the game starts (at most every 6 hours). *Install by itself* checks the download, makes sure it fits your game and swaps it in; the new version runs from the next game start. Off by default. On Linux it only tells you. |
+| Author's website | button | Opens [josza.eu](https://josza.eu/) with more mods and tools |
 
 **Look**
 
 | Setting | Range | Description |
 | --- | --- | --- |
-| Preset | My presets 1-5 + 12 looks | Pick one from the list, see above |
+| *Presets* | | |
+| Preset | My presets 1-5 + 12 looks | Pick one from the list, see [Presets](#presets) |
+| Preset name | text | Name for the preset you save next, or a new name for the picked one (Enter) |
+| Save as my preset | 1 to 5 | Saves everything you have set now under that number |
+| *Text* | | |
 | Style | 27 styles | How the line appears and moves |
-| Colours | 17 palettes | Main and accent colour; Rainbow colours every word; Own colour uses the slider below |
+| Colours | 17 colour sets | Main and accent colour; Rainbow colours every word; Own colour uses the two rows below |
 | Own colour | 0-359° | Any colour from the colour wheel; moving it switches Colours to Own colour |
 | Colour code | #RRGGBB | An exact colour, e.g. #FF8800 (Enter to use it); also switches Colours to Own colour |
 | Font / Weight / Capitals | | Typeface, boldness, CAPITAL LETTERS |
 | Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |
-| Particles | Off / Notes / Stars / Notes and stars / Hearts / Sparkles / Confetti / Snow / Everything | Little things around the text: rising notes, stars or hearts, sparkles twinkling over the words, confetti shot up on each new line, falling snow |
-| Pulse with the music | 0 to 100% | The text grows a little on each beat and strong beats send particles up. Reads only how loud your PC plays (Windows; nothing is recorded). 0 = off |
+| Brightness | 25 to 400 % | Text brightness in the sky and around you |
+| *Extras* | | |
 | Next line below | on / off | The upcoming line, smaller, under the current one |
 | Countdown in long breaks | on / off | In an instrumental part of 6 s or more, three dots fill up until the singing starts again |
 | Song title at the start | on / off | Artist and title for a few seconds before the first line |
+| Particles | Off / Notes / Stars / Notes and stars / Hearts / Sparkles / Confetti / Snow / Everything | Little things around the text: rising notes, stars or hearts, sparkles twinkling over the words, confetti shot up on each new line, falling snow |
+| Pulse with the music | 0 to 100% | The text grows a little on each beat and strong beats send particles up. Reads only how loud your PC plays (Windows; nothing is recorded). 0 = off |
+| *Background* | | |
 | Background behind the text | on / off | A dark rounded box, easier to read on a bright sky |
 | Background opacity | 10 to 90 % | How dark that box is |
-| Brightness | 25 to 400 % | Text brightness in the sky and around you |
 
 **Sky**
 
@@ -206,18 +218,20 @@ open the menu.
 
 | Setting | Range | Description |
 | --- | --- | --- |
-| Placement | Ahead / Left and right in turn / Left / Right / Random side / Left, ahead, right (in turn) | Where each new line appears |
-| Lines in one place | 1 to 10 | Placements in turn: how many lines stay in one place before moving on |
+| *Position* | | |
+| Placement | Ahead / Left and right in turn / Left / Right / Random side / Left, ahead, right | Where each new line appears; *Left, ahead, right* moves the lines from your left, to ahead of you, to your right |
+| Lines in one place | 1 to 10 | For the placements in turn: how many lines stay in one place before moving on (5 = five lines in one spot, then five in the next) |
 | Side angle | 10 to 80 degrees | How far to the side the lines appear |
-| Following | Locked in view / Glides after you / Stays until you look away / Stays in the world | How the text follows you; with *Stays in the world* each line stays where it appeared and the next one shows up in front of you, while the old one fades out |
-| Old line stays | 0 to 10 s | With *Stays in the world*: how long the line before stays at its spot before it fades out (1 s by default, 0 = at once) |
-| Following speed | 1 to 100 % | How quickly the text catches up when gliding |
-| Keep in view | on / off | Never lets the text drift far from where you look |
-| Gentle floating | on / off | The text bobs gently up and down |
 | Distance | 2 to 30 blocks | How far from you the text stands |
 | Height (eye level = 0) | -3 to +6 blocks | Height compared to your eyes |
 | Size | 25 to 300 % | Size of the text |
 | Visible through walls | on / off | Shows the text even when blocks are in the way |
+| *Movement* | | |
+| Following | Locked in view / Glides after you / Stays until you look away / Stays in the world | How the text follows you; with *Stays in the world* each line stays where it appeared and the next one shows up in front of you, while the old one fades out |
+| Following speed | 1 to 100 % | How quickly the text catches up when gliding |
+| Old line stays | 0 to 10 s | With *Stays in the world*: how long the line before stays at its spot before it fades out (1 s by default, 0 = at once) |
+| Keep in view | on / off | Never lets the text drift far from where you look |
+| Gentle floating | on / off | The text bobs gently up and down |
 
 **Screen**
 
@@ -250,6 +264,8 @@ Karaoke, Big in the middle, Neon, or Like in the game (your own settings).
 | --- | --- |
 | Insert | Opens and closes the menu |
 | Mouse, wheel, arrows, Enter | Use the menu; Esc closes it |
+| Typing | Searches all settings by name |
+| Drag the top of the menu | Moves the menu |
 
 The settings live in `%LOCALAPPDATA%\SkyLyrics\settings.ini` (created on the first start). Extra
 keys can be set there as Windows virtual-key codes, `0` = none:
