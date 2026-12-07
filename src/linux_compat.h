@@ -58,7 +58,6 @@ void GetLocalTime(SYSTEMTIME *t);
 #define GetProcAddress(m, name) dlsym((m), (name))
 
 // ---- settings.ini (one section; the section name is ignored)
-UINT GetPrivateProfileIntW(const wchar_t *sec, const wchar_t *key, int def, const wchar_t *file);
 DWORD GetPrivateProfileStringW(const wchar_t *sec, const wchar_t *key, const wchar_t *def, wchar_t *out, DWORD cap, const wchar_t *file);
 BOOL WritePrivateProfileStringW(const wchar_t *sec, const wchar_t *key, const wchar_t *val, const wchar_t *file);
 
@@ -116,6 +115,7 @@ int DrawTextW(HDC dc, const wchar_t *text, int n, RECT *r, UINT fmt);
 BOOL GetTextExtentPoint32W(HDC dc, const wchar_t *text, int n, SIZE *out);
 #define NONANTIALIASED_QUALITY 3
 #define ANTIALIASED_QUALITY 4
+#define CLEARTYPE_NATURAL_QUALITY 6
 HFONT sl_font(int px, int weight, const wchar_t *face, int quality);
 #define CreateFontW(h, w, esc, ori, weight, it, ul, so, cs, op, cp, q, pf, face) sl_font((h) < 0 ? -(h) : (h), (weight), (face), (q))
 // Font files used by this process only (fontconfig app fonts); returns 1 when added.

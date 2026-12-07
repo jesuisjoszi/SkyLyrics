@@ -127,7 +127,7 @@ static unsigned u32(const SdlEvent *e, int o) { unsigned v; memcpy(&v, e->b + o,
 static float f32(const SdlEvent *e, int o) { float v; memcpy(&v, e->b + o, 4); return v; }
 
 // SDL3 event layouts: key: scancode @24; text: char * @24; motion: x @28 y @32;
-// button: button @24, x @28 y @32; wheel: y @28, direction @32. Returns 1 = pass to the game.
+// button: button @24, x @28 y @32; wheel: y @28, direction @32, mouse x @36 y @40. Returns 1 = pass to the game.
 static int filter(SdlEvent *e)
 {
     if (!g_captured) return 1;

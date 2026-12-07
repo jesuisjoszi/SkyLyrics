@@ -18,6 +18,8 @@ int np_update(wchar_t *ver, int cap);
 // *serial changes whenever the lyric set changes. *progress = 0..1 through the line (until
 // the next one), *sinceMs = time since the line started.
 int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, float *durMs);
+// Instrumental break of 6 s or more (blank line, or the intro): 0..1 through it, -1 = none.
+float np_break(int offsetMs, int *intro, float *sinceMs);
 // Word start times (ms after the line start) when the lyrics have them; returns the count (0 = none).
 int np_words(unsigned serial, int index, int *out, int max);
 void np_text(unsigned serial, int index, wchar_t *buf, int cap);
@@ -26,9 +28,9 @@ void np_track(wchar_t *buf, int cap);              // "Artist – Title" or empt
 void np_info(wchar_t *title, wchar_t *artist, wchar_t *art, int cap, unsigned *serial, int *playing);
 unsigned np_info_serial(int *playing);
 float np_song_progress(void);                      // 0..1 through the song, -1 = unknown
-void np_open_url(const wchar_t *url);
+void np_open_url(const wchar_t *url);             // opens a link or folder (menu buttons)
 void np_pulse(int on);                             // music pulse wanted (starts the sound meter once)
-float np_beat(void);                               // 0..1 beat now (0 on Linux / no sound)              // in the default browser (menu help link)
+float np_beat(void);                               // 0..1 beat now (0 on Linux / no sound)
 
 #include <stdbool.h>
 HMODULE sl_real_module(void);                      // SDL3_real.dll / the renamed libSDL3.so (loaded on first use)

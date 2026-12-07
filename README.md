@@ -121,7 +121,8 @@ When a song has word timing the words follow it exactly; otherwise the words are
   is saved as that preset. Grey numbers are empty, a bright one is replaced.
 - **Preset name**: type a name before you save and the preset shows under it in the list. To rename
   one, pick it, type the new name and press Enter.
-- Pick **My preset N** from the list to get all those settings back.
+- Pick **My preset N** from the list to get all those settings back. Your keys, the global Timing,
+  the language and the update choice stay as they are.
 - A **ready-made look** changes only the look (style, colours, next line, background, brightness,
   font, weight, capitals).
 - Change anything by hand and the list shows *Your changes (not saved)* until you save them.
@@ -144,7 +145,8 @@ When a song has word timing the words follow it exactly; otherwise the words are
 **Colours** (Look > Colours): White, Sunset, Ocean, Aurora, Fire, Candy, Gold, Mint, Lavender, Rose,
 Ice, Lime, Synthwave, Forest, *From the album cover*, which picks the main and accent colour from the
 cover of the song that is playing, and *Rainbow (every word)*: every word gets its own colour, the
-colours flow slowly and jump on each beat when Pulse with the music is on.
+colours flow slowly and jump on each beat when Pulse with the music is on. *Own colour* takes any
+colour from the colour wheel (Look > Own colour) or an exact code like #FF8800 (Look > Colour code).
 
 **Fonts** (Look > Font): Segoe UI, Bahnschrift, Georgia, Trebuchet MS, Arial, Impact, Segoe Print,
 Segoe Script, Comic Sans MS, Consolas, Gabriola (shipped with Windows 10 / 11), Lexend and Noto Sans
@@ -155,7 +157,11 @@ Segoe Script, Comic Sans MS, Consolas, Gabriola (shipped with Windows 10 / 11), 
 
 Every setting is in the in-game menu (Insert), grouped in sections on six tabs. Point at a setting
 and the card on the right tells you what it does; the preview above it shows your lyrics look. The
-search box at the top finds a setting by name. Changes apply at once and are saved.
+search box at the top finds a setting by name. Changes apply at once and are saved. A setting that
+does nothing with your other choices (for example Background opacity while the background is off,
+or the Sky tab while lyrics show around you) is dimmed, and the card says what it depends on.
+After an update, new settings and their tabs carry a small red dot for the first five times you
+open the menu.
 
 **General**
 
@@ -175,12 +181,16 @@ search box at the top finds a setting by name. Changes apply at once and are sav
 | --- | --- | --- |
 | Preset | My presets 1-5 + 12 looks | Pick one from the list, see above |
 | Style | 27 styles | How the line appears and moves |
-| Colours | 16 palettes | Main and accent colour; Rainbow colours every word |
+| Colours | 17 palettes | Main and accent colour; Rainbow colours every word; Own colour uses the slider below |
+| Own colour | 0-359° | Any colour from the colour wheel; moving it switches Colours to Own colour |
+| Colour code | #RRGGBB | An exact colour, e.g. #FF8800 (Enter to use it); also switches Colours to Own colour |
 | Font / Weight / Capitals | | Typeface, boldness, CAPITAL LETTERS |
 | Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |
 | Particles | Off / Notes / Stars / Notes and stars / Hearts / Sparkles / Confetti / Snow / Everything | Little things around the text: rising notes, stars or hearts, sparkles twinkling over the words, confetti shot up on each new line, falling snow |
 | Pulse with the music | 0 to 100% | The text grows a little on each beat and strong beats send particles up. Reads only how loud your PC plays (Windows; nothing is recorded). 0 = off |
 | Next line below | on / off | The upcoming line, smaller, under the current one |
+| Countdown in long breaks | on / off | In an instrumental part of 6 s or more, three dots fill up until the singing starts again |
+| Song title at the start | on / off | Artist and title for a few seconds before the first line |
 | Background behind the text | on / off | A dark rounded box, easier to read on a bright sky |
 | Background opacity | 10 to 90 % | How dark that box is |
 | Brightness | 25 to 400 % | Text brightness in the sky and around you |
@@ -196,7 +206,8 @@ search box at the top finds a setting by name. Changes apply at once and are sav
 
 | Setting | Range | Description |
 | --- | --- | --- |
-| Placement | Ahead / Left and right in turn / Left / Right / Random side | Where each new line appears |
+| Placement | Ahead / Left and right in turn / Left / Right / Random side / Left, ahead, right (in turn) | Where each new line appears |
+| Lines in one place | 1 to 10 | Placements in turn: how many lines stay in one place before moving on |
 | Side angle | 10 to 80 degrees | How far to the side the lines appear |
 | Following | Locked in view / Glides after you / Stays until you look away / Stays in the world | How the text follows you; with *Stays in the world* each line stays where it appeared and the next one shows up in front of you, while the old one fades out |
 | Old line stays | 0 to 10 s | With *Stays in the world*: how long the line before stays at its spot before it fades out (1 s by default, 0 = at once) |
@@ -278,6 +289,8 @@ Nothing is added to worlds or servers.
 - **Lyrics are early or late**: use General > Timing.
 - **Something else**: ask on [Discord](https://discord.com/invite/6cmUR94bhA) (the in-game menu has a
   *Help on Discord* button too) and include the log from the setup window.
+
+More mods and tools by the author: [josza.eu](https://josza.eu/) (General > *Author's website* in the menu).
 
 ## Build from source
 

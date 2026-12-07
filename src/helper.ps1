@@ -9,7 +9,7 @@
 #   U<tab>code<tab>version    update check: 1 = newer out, 2 = installed for the next start,
 #                             3 = newer does not fit this game yet
 # Now playing comes from the Windows media session (Spotify, browsers, most players),
-# lyrics from lrclib.net, then NetEase and Kugou (title / artist / album / length only), cached in
+# lyrics from own .lrc files first, then lrclib.net, NetEase and Kugou (title / artist / album / length only), cached in
 # %LOCALAPPDATA%\SkyLyrics\lyrics. With -UpdateMode 1/2 (menu "Updates", off by default) it also
 # reads SkyLyrics' own latest GitHub release once a game start (at most every 6 h).
 param([int]$ParentPid = 0, [int]$UpdateMode = 0, [string]$Version = '')
@@ -154,8 +154,6 @@ function From-Kugou([int]$durS, [string]$core, [string]$main) {
     $null
 }
 
-# Synced lyrics from lrclib.net, then NetEase, then Kugou; plain lrclib text only when nobody has timing.
-# Only title / artist / album / length are sent. Cached on disk, misses remembered for this session.
 # Own files first: "Artist - Title.lrc" (or just "Title.lrc"), names compared without punctuation.
 # A file without timestamps is plain text, spread over the song.
 function From-MyFolder([string]$title, [string]$artist) {
@@ -173,9 +171,11 @@ function From-MyFolder([string]$title, [string]$artist) {
     $null
 }
 
+# Synced lyrics from lrclib.net, then NetEase, then Kugou; plain lrclib text only when nobody has timing.
+# Only title / artist / album / length are sent. Cached on disk, misses remembered for this session.
 function Get-Lyrics([string]$title, [string]$artist, [string]$album, [int]$durS) {
     try { $mine = From-MyFolder $title $artist; if ($mine) { return $mine } } catch { }
-    $id =-join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$artist|$title|$album")) | ForEach-Object { $_.ToString('x2') })
+    $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$artist|$title|$album")) | ForEach-Object { $_.ToString('x2') })
     $file = Join-Path $cacheDir "$id.lrc"
     if (Test-Path $file) { return [IO.File]::ReadAllText($file) }
     if ($misses.ContainsKey($id)) { return $null }
@@ -378,7 +378,7 @@ while ($true) {
             $art = Save-Art (Await ($s.TryGetMediaPropertiesAsync()) $propsType)
             if ($art) { Emit "A`t$art"; $artTries = 0 }
         }
-        $playing = "$($s.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing'
+        $playing = IsPlaying $s
         $pos = $tl.Position.TotalMilliseconds
         if ($playing) { $pos += ([DateTimeOffset]::Now - $tl.LastUpdatedTime).TotalMilliseconds }
         $end = $tl.EndTime.TotalMilliseconds

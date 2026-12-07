@@ -14,13 +14,15 @@ New-Item -ItemType Directory -Force $stub | Out-Null
 $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $root 'build\zig-cache\global'
 $env:ZIG_LOCAL_CACHE_DIR = Join-Path $root 'build\zig-cache\local'
 $target = 'x86_64-linux-gnu.2.28'
+# No local paths in the shipped .so: strip debug info, map source paths to '.'.
+$clean = '-s', "-ffile-prefix-map=$root=.", "-ffile-prefix-map=$($root.Replace('\', '/'))=."
 
-& $zig cc -target $target -O2 -shared -fPIC -o (Join-Path $stub 'libSDL3.skylyrics-original.so') `
+& $zig cc -target $target -O2 -shared -fPIC @clean -o (Join-Path $stub 'libSDL3.skylyrics-original.so') `
     (Join-Path $root 'linux\stub.c') '-Wl,-soname,libSDL3.skylyrics-original.so'
 if ($LASTEXITCODE -ne 0) { throw "zig cc (stub) failed ($LASTEXITCODE)" }
 
 $src = 'proxy.c', 'nowplaying.c', 'input.c', 'linux_compat.c' | ForEach-Object { Join-Path $root "src\$_" }
-& $zig cc -target $target -O2 -shared -fPIC -Wall -o (Join-Path $out 'libSDL3.so') @src `
+& $zig cc -target $target -O2 -shared -fPIC @clean -Wall -o (Join-Path $out 'libSDL3.so') @src `
     '-Wl,--no-as-needed' (Join-Path $stub 'libSDL3.skylyrics-original.so') `
     "-Wl,--version-script=$(Join-Path $root 'linux\exports.map')" '-Wl,-soname,libSDL3.so' '-Wl,-rpath,$ORIGIN' `
     -lm -lpthread -ldl

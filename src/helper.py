@@ -8,8 +8,8 @@
 #   X<tab>message             error, logged by the library
 #   U<tab>1<tab>version       a newer SkyLyrics is out (only with --update-mode 1/2, menu "Updates";
 #                             Linux only tells, it never installs by itself)
-# Now playing comes from MPRIS over the session D-Bus (gdbus from GLib), lyrics from lrclib.net, then
-# NetEase and Kugou (title / artist / album / length only), cached in ~/.cache/skylyrics/lyrics.
+# Now playing comes from MPRIS over the session D-Bus (gdbus from GLib), lyrics from own .lrc files
+# first, then lrclib.net, NetEase and Kugou (title / artist / album / length only), cached in ~/.cache/skylyrics/lyrics.
 # No cover art on Linux (yet). Python 3 standard library only.
 import base64, hashlib, json, os, re, subprocess, sys, time, urllib.parse, urllib.request
 
@@ -232,7 +232,7 @@ def get_lyrics(title, artist, album, dur_s):
     mine = from_my_folder(title, artist)
     if mine:
         return mine
-    key =hashlib.sha1(f'{artist}|{title}|{album}'.encode('utf-8')).hexdigest()
+    key = hashlib.sha1(f'{artist}|{title}|{album}'.encode('utf-8')).hexdigest()
     path = os.path.join(cache_dir, key + '.lrc')
     if os.path.exists(path):
         with open(path, encoding='utf-8') as f:

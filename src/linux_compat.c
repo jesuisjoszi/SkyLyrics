@@ -114,13 +114,6 @@ static const wchar_t *ini_get(const wchar_t *key, const wchar_t *file)
     return NULL;
 }
 
-UINT GetPrivateProfileIntW(const wchar_t *sec, const wchar_t *key, int def, const wchar_t *file)
-{
-    (void)sec;
-    const wchar_t *v = ini_get(key, file);
-    return v && v[0] ? (UINT)wcstol(v, NULL, 10) : (UINT)def;
-}
-
 DWORD GetPrivateProfileStringW(const wchar_t *sec, const wchar_t *key, const wchar_t *def, wchar_t *out, DWORD cap, const wchar_t *file)
 {
     (void)sec;

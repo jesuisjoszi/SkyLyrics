@@ -1,4 +1,4 @@
-// Runs skylyrics-helper.ps1 hidden (Windows media session + lrclib.net) and keeps the
+// Runs the helper hidden (skylyrics-helper.ps1 on Windows, skylyrics-helper.py on Linux) and keeps the
 // current lyric set and playback clock. A reader thread parses the helper's stdout; the
 // render thread only asks np_current() each frame (one uncontended lock, no allocation).
 #include "skylyrics.h"
@@ -401,6 +401,46 @@ void np_start(int updateMode, const char *version)
 #endif
 }
 
+static int line_at(double pos)   // last line started at pos, -1 = none yet (g_cs held)
+{
+    int idx = -1, lo = 0, hi = g_cur.n - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (g_cur.l[mid].ms <= pos) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return idx;
+}
+
+static int blank_line(const wchar_t *t)   // nothing to sing: empty, or only notes / dots / dashes
+{
+    for (; *t; t++)
+        if (*t != L' ' && *t != L'.' && *t != L'-' && *t != 0x2026 && *t != 0x266A && *t != 0x266B && *t != 0x266C) return 0;
+    return 1;
+}
+
+float np_break(int offsetMs, int *intro, float *sinceMs)
+{
+    float r = -1;
+    *intro = 0;
+    *sinceMs = 0;
+    if (!g_started) return -1;
+    EnterCriticalSection(&g_cs);
+    if (g_cur.n && g_playing) {
+        double pos = (double)g_pos + (now_ms() - g_posAt) + offsetMs + 300;
+        int idx = line_at(pos);
+        if ((idx < 0 || blank_line(g_cur.t + g_cur.l[idx].off)) && idx + 1 < g_cur.n) {
+            double start = idx < 0 ? 0 : g_cur.l[idx].ms, end = g_cur.l[idx + 1].ms;
+            if (end - start >= 6000 && pos >= start) {
+                r = (float)((pos - start) / (end - start));
+                *intro = idx < 0;
+                *sinceMs = (float)(pos - start);
+            }
+        }
+    }
+    LeaveCriticalSection(&g_cs);
+    return r;
+}
+
 int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, float *durMs)
 {
     *progress = 0;
@@ -414,11 +454,7 @@ int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, 
     if (g_cur.n && g_playing) {
         // 300 ms preroll: a line reads better slightly before it is sung.
         pos = (double)g_pos + (now_ms() - g_posAt) + offsetMs + 300;
-        int lo = 0, hi = g_cur.n - 1;
-        while (lo <= hi) {
-            int mid = (lo + hi) / 2;
-            if (g_cur.l[mid].ms <= pos) { idx = mid; lo = mid + 1; } else hi = mid - 1;
-        }
+        idx = line_at(pos);
         // Long outro after the last line: stop showing it.
         if (idx == g_cur.n - 1 && pos - g_cur.l[idx].ms > 10000) idx = -1;
     }
@@ -505,7 +541,7 @@ unsigned np_info_serial(int *playing)   // cheap per-frame check before np_info
     return s;
 }
 
-// Opens a fixed https link in the default browser (the menu's Discord help button). Clicks only,
+// Opens a fixed https link or a local folder in the default handler (menu buttons). Clicks only,
 // never per frame. Windows: explorer.exe hands URLs to the default browser (no shell32 needed).
 void np_open_url(const wchar_t *url)
 {
