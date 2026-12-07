@@ -258,6 +258,8 @@ open the menu.
 Off by default. Turn on **General > In the main menu and loading** and pick a look: Subtitles,
 Karaoke, Big in the middle, Neon, or Like in the game (your own settings).
 
+![Lyrics in the Hytale main menu](docs/main-menu.gif)
+
 ## Keys and settings file
 
 | Key | Action |
