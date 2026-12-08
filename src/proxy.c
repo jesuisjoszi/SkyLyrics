@@ -21,7 +21,7 @@
 #include <sys/stat.h>
 #endif
 
-#define SL_VERSION "0.1.3"
+#define SL_VERSION "0.1.4"
 #define SETTINGS_VERSION 2
 
 // ---------------------------------------------------------------- SDL side
@@ -143,21 +143,39 @@ static const wchar_t *PALETTE_PL[PAL_TOTAL] = {
 static float g_album[6] = { 1, 1, 1, 0.70f, 0.82f, 1 };   // filled from the cover (album_update)
 
 // Lyric fonts (Windows 10 / 11 ones, plus Hytale's Lexend / Noto Sans) and weights.
-#define FONT_COUNT 14
+#define FONT_COUNT 20
 #define FONT_PIXEL 13   // "Pixel": Lexend drawn PIXK times smaller without smoothing, then blown up into blocks
 #define PIXK 6
 static const wchar_t *FONTS[FONT_COUNT] = { L"Segoe UI", L"Bahnschrift", L"Georgia", L"Trebuchet MS", L"Arial",
     L"Impact", L"Segoe Print", L"Segoe Script", L"Comic Sans MS", L"Consolas", L"Gabriola",
-    L"Lexend", L"Noto Sans", L"Pixel" };   // Lexend / Noto Sans: Hytale's own, see fonts_load
+    L"Lexend", L"Noto Sans", L"Pixel",   // Lexend / Noto Sans: Hytale's own, see fonts_load
+    L"Ink Free", L"Lucida Handwriting", L"Palatino Linotype", L"Candara", L"Franklin Gothic Medium", L"Segoe UI Black" };
 #define WEIGHT_COUNT 4
 static const int WEIGHTS[WEIGHT_COUNT] = { FW_NORMAL, FW_SEMIBOLD, FW_BOLD, FW_BLACK };
 static const wchar_t *WEIGHT_EN[WEIGHT_COUNT] = { L"Normal", L"Semibold", L"Bold", L"Extra bold" };
 static const wchar_t *WEIGHT_PL[WEIGHT_COUNT] = { L"Normalna", L"Półgruba", L"Pogrubiona", L"Bardzo gruba" };
 
 // Now-playing widget looks.
-enum { WSTYLE_MINIMAL, WSTYLE_GLASS, WSTYLE_CARD, WSTYLE_LINE, WSTYLE_COUNT };
-static const wchar_t *WSTYLE_EN[WSTYLE_COUNT] = { L"Minimal (no background)", L"Glass", L"Card", L"One line" };
-static const wchar_t *WSTYLE_PL[WSTYLE_COUNT] = { L"Minimalny (bez tła)", L"Szkło", L"Karta", L"Jedna linijka" };
+// Panel = layout x background x cover shape, each its own setting (old WidgetStyle is migrated).
+enum { WLAY_TWO, WLAY_LINE, WLAY_COVER, WLAY_COUNT };
+static const wchar_t *WLAY_EN[WLAY_COUNT] = { L"Title and artist", L"One line", L"Cover only" };
+static const wchar_t *WLAY_PL[WLAY_COUNT] = { L"Tytuł i wykonawca", L"Jedna linijka", L"Sama okładka" };
+enum { WBG_NONE, WBG_GLASS, WBG_CARD, WBG_COUNT };
+static const wchar_t *WBG_EN[WBG_COUNT] = { L"None", L"Glass", L"Card" };
+static const wchar_t *WBG_PL[WBG_COUNT] = { L"Brak", L"Szkło", L"Karta" };
+enum { WSHAPE_SQUARE, WSHAPE_ROUND, WSHAPE_VINYL, WSHAPE_COUNT };
+static const wchar_t *WSHAPE_EN[WSHAPE_COUNT] = { L"Rounded square", L"Circle", L"Vinyl record (turns)" };
+static const wchar_t *WSHAPE_PL[WSHAPE_COUNT] = { L"Zaokrąglony kwadrat", L"Koło", L"Płyta winylowa (kręci się)" };
+#define WEQ_COUNT 4   // equaliser bars
+static const wchar_t *WEQ_EN[WEQ_COUNT] = { L"Off", L"Green", L"Cover colour", L"White" };
+static const wchar_t *WEQ_PL[WEQ_COUNT] = { L"Wyłączone", L"Zielone", L"Kolor okładki", L"Białe" };
+#define WANIM_COUNT 4   // how the panel comes in when a song starts
+static const wchar_t *WANIM_EN[WANIM_COUNT] = { L"None", L"Fade in", L"Slide in from the edge", L"Pop" };
+static const wchar_t *WANIM_PL[WANIM_COUNT] = { L"Brak", L"Pojawia się", L"Wjeżdża z boku", L"Wyskakuje" };
+#define WSHOW_COUNT 2
+#define WSHOW_MS 8000.0
+static const wchar_t *WSHOW_EN[WSHOW_COUNT] = { L"Always", L"For a moment when a song starts" };
+static const wchar_t *WSHOW_PL[WSHOW_COUNT] = { L"Zawsze", L"Chwilę po starcie utworu" };
 
 // Lyrics outside a world (main menu, loading screens): off by default, with their own looks.
 // style, next line, background, background opacity, height from the top (%), size (%); -1 = your settings.
@@ -196,6 +214,56 @@ static const wchar_t *PARTS_EN[PARTS_COUNT] = { L"Off", L"Notes", L"Stars", L"No
     L"Sparkles", L"Confetti", L"Snow", L"Everything" };
 static const wchar_t *PARTS_PL[PARTS_COUNT] = { L"Wyłączone", L"Nutki", L"Gwiazdki", L"Nutki i gwiazdki", L"Serduszka",
     L"Iskierki", L"Konfetti", L"Śnieg", L"Wszystko" };
+// Line animation: how a line comes in, goes out and moves while it shows. 0 = as before.
+#define ENTER_COUNT 9
+#define ENTER_LETTERS 7
+static const wchar_t *ENTER_EN[ENTER_COUNT] = { L"Style's own", L"Fade up", L"Pop", L"Zoom in", L"Drop", L"Swirl",
+    L"Slide in", L"Letter by letter", L"Random" };
+static const wchar_t *ENTER_PL[ENTER_COUNT] = { L"Jak w stylu", L"Wyłonienie z dołu", L"Wyskok", L"Przybliżenie", L"Spadek",
+    L"Wir", L"Wjazd z boku", L"Litera po literze", L"Losowo" };
+#define EXIT_COUNT 9
+#define EXIT_BACKSPACE 6
+#define EXIT_DISSOLVE 7
+static const wchar_t *EXIT_EN[EXIT_COUNT] = { L"None", L"Fade", L"Float away", L"Fall away", L"Shrink", L"Grow and fade",
+    L"Backspace", L"Dissolve", L"Random" };
+static const wchar_t *EXIT_PL[EXIT_COUNT] = { L"Brak", L"Zanikanie", L"Odlot w górę", L"Opadanie", L"Kurczenie",
+    L"Rozrost i zanik", L"Kasowanie", L"Rozsypanie", L"Losowo" };
+#define MOTION_COUNT 7
+#define MOTION_WAVE 4
+static const wchar_t *MOTION_EN[MOTION_COUNT] = { L"None", L"Float", L"Sway", L"Breathe", L"Wave", L"Bounce", L"Shake" };
+static const wchar_t *MOTION_PL[MOTION_COUNT] = { L"Brak", L"Unoszenie", L"Kołysanie", L"Oddech", L"Fala", L"Podskoki", L"Drżenie" };
+// Colour fill: one colour, main -> accent across / down the line, a new colour for every line.
+#define FILL_COUNT 4
+#define FILL_LINE 3
+static const wchar_t *FILL_EN[FILL_COUNT] = { L"One colour", L"Horizontal gradient", L"Vertical gradient", L"New colour every line" };
+static const wchar_t *FILL_PL[FILL_COUNT] = { L"Jeden kolor", L"Gradient poziomy", L"Gradient pionowy", L"Nowy kolor co linijkę" };
+// When the music pauses: lyrics hidden (as before), the line kept, or kept dimmed.
+#define PAUSE_COUNT 3
+static const wchar_t *PAUSE_EN[PAUSE_COUNT] = { L"Hide the lyrics", L"Keep the line", L"Keep it, dimmed" };
+static const wchar_t *PAUSE_PL[PAUSE_COUNT] = { L"Ukryj tekst", L"Zostaw linijkę", L"Zostaw, przygaszoną" };
+// On the screen: where the line sits across.
+#define SIDE_COUNT 4
+static const wchar_t *SIDE_EN[SIDE_COUNT] = { L"Centre", L"Left and right in turn", L"Left", L"Right" };
+static const wchar_t *SIDE_PL[SIDE_COUNT] = { L"Na środku", L"Na zmianę lewo i prawo", L"Po lewej", L"Po prawej" };
+// Sky text and the game's cloud pass: Auto = in front when Aurora Shaders' volumetric clouds are in.
+#define CLOUDS_COUNT 3
+static const wchar_t *CLOUDS_EN[CLOUDS_COUNT] = { L"Auto", L"Behind the clouds", L"In front of the clouds" };
+static const wchar_t *CLOUDS_PL[CLOUDS_COUNT] = { L"Automatycznie", L"Za chmurami", L"Przed chmurami" };
+// Moment effects: one-off bursts when a word is sung or a new line starts.
+#define MOMENT_COUNT 6
+static const wchar_t *MOMENT_EN[MOMENT_COUNT] = { L"Off", L"Word sparks", L"Note burst", L"Shooting star", L"Firework", L"All of them" };
+static const wchar_t *MOMENT_PL[MOMENT_COUNT] = { L"Wył.", L"Iskry ze słów", L"Wybuch nutek", L"Spadająca gwiazda", L"Fajerwerk", L"Wszystkie" };
+// Glow / outline colours and outline width.
+#define GLOWC_COUNT 4
+static const wchar_t *GLOWC_EN[GLOWC_COUNT] = { L"Accent colour", L"Main colour", L"White", L"Dark shadow" };
+static const wchar_t *GLOWC_PL[GLOWC_COUNT] = { L"Kolor dodatkowy", L"Kolor główny", L"Biały", L"Ciemny cień" };
+#define OUTLINE_COUNT 4
+static const float OUTLINE_W[OUTLINE_COUNT] = { 3.0f, 2.0f, 3.0f, 5.0f };   // texels; Normal = the old look, Off keeps neon's rim
+static const wchar_t *OUTLINE_EN[OUTLINE_COUNT] = { L"Off", L"Thin", L"Normal", L"Thick" };
+static const wchar_t *OUTLINE_PL[OUTLINE_COUNT] = { L"Wył.", L"Cienki", L"Normalny", L"Gruby" };
+#define OUTC_COUNT 4
+static const wchar_t *OUTC_EN[OUTC_COUNT] = { L"Black", L"White", L"Accent colour", L"Darker main colour" };
+static const wchar_t *OUTC_PL[OUTC_COUNT] = { L"Czarny", L"Biały", L"Kolor dodatkowy", L"Ciemniejszy główny" };
 
 // Ready-made looks: style, palette, next line, background, background opacity, brightness.
 // Placement, timing and the widget stay as they are. 0 = own settings.
@@ -227,7 +295,8 @@ static struct {
     int skyElevation, skySize, skyBrightness, screenY, screenSize;
     int worldDistance, worldHeight, worldSize, worldWalls;   // height in 0.1 blocks
     int nextLine, background, bgOpacity, widget, widgetCorner, widgetSize, widgetCover;
-    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetStyle, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep, wrap, particles, worldOld, updates, pulse, lang, breaks, titleCard, hue, ownRgb, worldRun;
+    int fontId, fontWeight, caps, widgetProgress, widgetX, widgetY, lobby, lobbyLook, widgetLayout, widgetBg, widgetShape, preset, worldPlace, worldSpread, worldFollow, worldFollowSpeed, worldFloat, worldKeep, wrap, particles, worldOld, updates, pulse, lang, breaks, titleCard, hue, ownRgb, worldRun;
+    int enterFx, exitFx, motion, motionAmt, moment, italic, spacing, glow, glowCol, outline, outlineCol, fill, pauseShow, screenSide, clouds, widgetEq, widgetAnim, widgetShow;
     wchar_t font[64];
 } S;
 static wchar_t g_ini[MAX_PATH];
@@ -318,7 +387,12 @@ static void settings_save(void)
     ini_put(L"WidgetY", S.widgetY);
     ini_put(L"WidgetSize", S.widgetSize);
     ini_put(L"WidgetCover", S.widgetCover);
-    ini_put(L"WidgetStyle", S.widgetStyle);
+    ini_put(L"WidgetLayout", S.widgetLayout);
+    ini_put(L"WidgetBackground", S.widgetBg);
+    ini_put(L"WidgetCoverShape", S.widgetShape);
+    ini_put(L"WidgetEqualiser", S.widgetEq);
+    ini_put(L"WidgetAnimation", S.widgetAnim);
+    ini_put(L"WidgetShow", S.widgetShow);
     ini_put(L"MenuLyrics", S.lobby);
     ini_put(L"MenuLyricsLook", S.lobbyLook);
     ini_put(L"Preset", S.preset);
@@ -339,6 +413,21 @@ static void settings_save(void)
     ini_put(L"SongTitle", S.titleCard);
     ini_put(L"OwnColourHue", S.hue);
     ini_put(L"OwnColour", S.ownRgb);
+    ini_put(L"Entrance", S.enterFx);
+    ini_put(L"Exit", S.exitFx);
+    ini_put(L"Motion", S.motion);
+    ini_put(L"MotionStrength", S.motionAmt);
+    ini_put(L"MomentEffect", S.moment);
+    ini_put(L"Italic", S.italic);
+    ini_put(L"LetterSpacing", S.spacing);
+    ini_put(L"Glow", S.glow);
+    ini_put(L"GlowColour", S.glowCol);
+    ini_put(L"Outline", S.outline);
+    ini_put(L"OutlineColour", S.outlineCol);
+    ini_put(L"ColourFill", S.fill);
+    ini_put(L"WhenPaused", S.pauseShow);
+    ini_put(L"ScreenSide", S.screenSide);
+    ini_put(L"SkyClouds", S.clouds);
     ini_put(L"PresetPick", g_pick);
     ini_put(L"MenuKey", S.menuKey);
     ini_put(L"ToggleKey", S.toggleKey);
@@ -379,7 +468,7 @@ static void settings_read(void);
 
 // "New" dots on settings added lately (and their tabs), for the first NEWS_OPENS menu opens.
 // Bump NEWS_ID and refill NEW_ROWS when new settings come.
-#define NEWS_ID 2
+#define NEWS_ID 3
 #define NEWS_OPENS 5
 static int g_newsOpens;   // menu opens since this news came (settings.ini NewsOpens)
 
@@ -503,6 +592,21 @@ static void settings_read(void)
     S.worldKeep = ini_int(L"WorldKeepInView", 1, 0, 1);
     S.wrap = ini_int(L"LineWrap", 1, 0, WRAP_COUNT - 1);
     S.particles = ini_int(L"Particles", 3, 0, PARTS_COUNT - 1);
+    S.enterFx = ini_int(L"Entrance", 0, 0, ENTER_COUNT - 1);
+    S.exitFx = ini_int(L"Exit", 0, 0, EXIT_COUNT - 1);
+    S.motion = ini_int(L"Motion", 0, 0, MOTION_COUNT - 1);
+    S.motionAmt = ini_int(L"MotionStrength", 100, 10, 200);
+    S.moment = ini_int(L"MomentEffect", 0, 0, MOMENT_COUNT - 1);
+    S.italic = ini_int(L"Italic", 0, 0, 1);
+    S.spacing = ini_int(L"LetterSpacing", 0, -10, 40);
+    S.glow = ini_int(L"Glow", 0, 0, 100);
+    S.glowCol = ini_int(L"GlowColour", 0, 0, GLOWC_COUNT - 1);
+    S.outline = ini_int(L"Outline", 2, 0, OUTLINE_COUNT - 1);
+    S.outlineCol = ini_int(L"OutlineColour", 0, 0, OUTC_COUNT - 1);
+    S.fill = ini_int(L"ColourFill", 0, 0, FILL_COUNT - 1);
+    S.pauseShow = ini_int(L"WhenPaused", 0, 0, PAUSE_COUNT - 1);
+    S.screenSide = ini_int(L"ScreenSide", 0, 0, SIDE_COUNT - 1);
+    S.clouds = ini_int(L"SkyClouds", 0, 0, CLOUDS_COUNT - 1);
     S.worldOld = ini_int(L"WorldOldLineMs", 1000, 0, 10000);
     S.updates = ini_int(L"AutoUpdate", 0, 0, UPDATE_COUNT - 1);   // opt-in: no GitHub call unless asked
     S.background = ini_int(L"Background", 0, 0, 1);
@@ -520,7 +624,17 @@ static void settings_read(void)
     S.widgetY = ini_int(L"WidgetY", 0, 0, 1000);   // share of the free space, 1000 = right / bottom edge
     S.widgetSize = ini_int(L"WidgetSize", 100, 50, 200);
     S.widgetCover = ini_int(L"WidgetCover", 1, 0, 1);
-    S.widgetStyle = ini_int(L"WidgetStyle", 0, 0, WSTYLE_COUNT - 1);
+    S.widgetLayout = ini_int(L"WidgetLayout", -1, -1, WLAY_COUNT - 1);
+    S.widgetBg = ini_int(L"WidgetBackground", 0, 0, WBG_COUNT - 1);
+    S.widgetShape = ini_int(L"WidgetCoverShape", 0, 0, WSHAPE_COUNT - 1);
+    if (S.widgetLayout < 0) {   // migrate WidgetStyle: 0 minimal, 1 glass, 2 card, 3 one line (4, 5 never released)
+        static const signed char lay[6] = { 0, 0, 0, 1, 2, 0 }, bg[6] = { 0, 1, 2, 0, 0, 1 }, sh[6] = { 0, 0, 0, 0, 0, 2 };
+        int old = ini_int(L"WidgetStyle", 0, 0, 5);
+        S.widgetLayout = lay[old]; S.widgetBg = bg[old]; S.widgetShape = sh[old];
+    }
+    S.widgetEq = ini_int(L"WidgetEqualiser", 1, 0, WEQ_COUNT - 1);
+    S.widgetAnim = ini_int(L"WidgetAnimation", 1, 0, WANIM_COUNT - 1);
+    S.widgetShow = ini_int(L"WidgetShow", 0, 0, WSHOW_COUNT - 1);
     S.lobby = ini_int(L"MenuLyrics", 0, 0, 1);
     S.lobbyLook = ini_int(L"MenuLyricsLook", 0, 0, LOBBY_COUNT - 1);
     S.pulse = ini_int(L"MusicPulse", 0, 0, 100);
@@ -661,10 +775,17 @@ static float g_mvp[16];
 static bool g_haveMvp;
 static unsigned g_frame, g_skyFrame = 0xFFFFFFF0u;
 
-static bool has_marker(const char *s, GLint len)
+// The game's cloud program (vanilla CloudsFS: uCloudsTextureCount). Aurora sits below us, so we
+// see the game's source even when Aurora swaps in its volumetric clouds.
+static GLuint g_cloudShaders[8];
+static int g_nCloudShaders;
+static GLuint g_cloudProg;
+static unsigned g_cloudFrame = 0xFFFFFFF0u;   // last frame the clouds were drawn after the sky
+static bool g_skyPending;                    // sky text waits for this frame's cloud draw
+
+static bool has_marker(const char *s, GLint len, const char *marker)
 {
-    static const char marker[] = "uStarsTexture";
-    size_t m = sizeof marker - 1;
+    size_t m = strlen(marker);
     if (!s) return false;
     if (len < 0) return strstr(s, marker) != NULL;
     for (GLint i = 0; i + (GLint)m <= len; i++)
@@ -672,25 +793,38 @@ static bool has_marker(const char *s, GLint len)
     return false;
 }
 
-static bool is_sky_shader(GLuint sh)
+static bool in_set(const GLuint *set, int n, GLuint sh)
 {
-    for (int i = 0; i < g_nSkyShaders; i++) if (g_skyShaders[i] == sh) return true;
+    for (int i = 0; i < n; i++) if (set[i] == sh) return true;
     return false;
+}
+
+static void set_mark(GLuint *set, int *n, GLuint sh, bool on)
+{
+    for (int i = 0; i < *n; i++)   // shader ids are reused after delete
+        if (set[i] == sh) set[i--] = set[--*n];
+    if (on && *n < 8) set[(*n)++] = sh;
 }
 
 static void APIENTRY hk_glShaderSource(GLuint sh, GLsizei n, const GLchar *const *s, const GLint *len)
 {
-    bool sky = false;
-    for (GLsizei i = 0; i < n && !sky; i++) sky = has_marker(s[i], len ? len[i] : -1);
-    for (int i = 0; i < g_nSkyShaders; i++)   // shader ids are reused after delete
-        if (g_skyShaders[i] == sh) g_skyShaders[i--] = g_skyShaders[--g_nSkyShaders];
-    if (sky && g_nSkyShaders < 8) g_skyShaders[g_nSkyShaders++] = sh;
+    bool sky = false, cloud = false;
+    for (GLsizei i = 0; i < n; i++) {
+        sky = sky || has_marker(s[i], len ? len[i] : -1, "uStarsTexture");
+        cloud = cloud || has_marker(s[i], len ? len[i] : -1, "uCloudsTextureCount");
+    }
+    set_mark(g_skyShaders, &g_nSkyShaders, sh, sky);
+    set_mark(g_cloudShaders, &g_nCloudShaders, sh, cloud && !sky);
     glShaderSource_(sh, n, s, len);
 }
 
 static void APIENTRY hk_glAttachShader(GLuint prog, GLuint sh)
 {
-    if (is_sky_shader(sh) && g_skyProg != prog) {
+    if (in_set(g_cloudShaders, g_nCloudShaders, sh) && g_cloudProg != prog) {
+        g_cloudProg = prog;
+        sl_log("cloud program found: %u", prog);
+    }
+    if (in_set(g_skyShaders, g_nSkyShaders, sh) && g_skyProg != prog) {
         g_skyProg = prog;
         g_skyMvpLoc = -1;
         g_skyCamLoc = -1;
@@ -765,17 +899,20 @@ static void APIENTRY hk_glUseProgram(GLuint prog)
 }
 
 static void sky_after_draw(void);
+static void cloud_after_draw(void);
 
 static void APIENTRY hk_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *idx)
 {
     glDrawElements_(mode, count, type, idx);
     if (g_curProg && g_curProg == g_skyProg) sky_after_draw();
+    else if (g_curProg && g_curProg == g_cloudProg) cloud_after_draw();
 }
 
 static void APIENTRY hk_glDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
     glDrawArrays_(mode, first, count);
     if (g_curProg && g_curProg == g_skyProg) sky_after_draw();
+    else if (g_curProg && g_curProg == g_cloudProg) cloud_after_draw();
 }
 
 // ---------------------------------------------------------------- shaders
@@ -805,8 +942,9 @@ static const char *FS =
     "uniform int uStyle; uniform int uMenu; uniform vec3 uColA; uniform vec3 uColB;\n"
     "uniform float uBright; uniform float uAlpha; uniform float uOutline; uniform float uGlow;\n"
     "uniform float uTime; uniform float uProgress; uniform float uSince; uniform float uAspect;\n"
-    "uniform vec2 uUVOff; uniform vec4 uBars; uniform vec4 uProgRect; uniform float uProgVal;\n"
+    "uniform vec2 uUVOff; uniform vec4 uBars; uniform vec4 uProgRect; uniform float uProgVal; uniform vec4 uSpin; uniform float uSpinA;\n"
     "uniform int uRainbow; uniform int uWordN; uniform float uWordX[32]; uniform float uHueOff;\n"
+    "uniform int uFx; uniform float uFxK; uniform float uWave; uniform vec3 uGlowC; uniform vec3 uOutC; uniform float uOutW; uniform int uGrad;\n"
     "in vec2 vUV; layout(location = 0) out vec4 oColor;\n"
     "float S(vec2 uv) {\n"
     "  if (uv.x < uSub.x || uv.y < 0.0 || uv.x > uSub.y || uv.y > 1.0) return 0.0;\n"
@@ -819,11 +957,15 @@ static const char *FS =
     "vec3 hue(float h) { return clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); }\n"
     "void main() {\n"
     "  if (uMenu == 1) {\n"   // menu / widget panel; uBars = equaliser rect in panel space
-    "    vec4 m = texture(uTex, vUV * uUVMax);\n"
+    "    vec2 tuv = vUV;\n"
+    "    if (uSpin.z > 0.0) { vec2 p = (vUV - uSpin.xy) / uSpin.zw;\n"   // vinyl: turn the round cover
+    "      if (dot(p, p) < 1.0) { float c = cos(uSpinA), s = sin(uSpinA);\n"
+    "        tuv = uSpin.xy + vec2(c * p.x - s * p.y, s * p.x + c * p.y) * uSpin.zw; } }\n"
+    "    vec4 m = texture(uTex, tuv * uUVMax);\n"
     "    if (uBars.z > uBars.x && vUV.x > uBars.x && vUV.x < uBars.z && vUV.y > uBars.y && vUV.y < uBars.w) {\n"
     "      float fx = (vUV.x - uBars.x) / (uBars.z - uBars.x) * 4.0, i = floor(fx);\n"
     "      float h = 0.2 + 0.8 * abs(sin(uTime * (2.1 + i * 0.83) + i * 1.9)) * uProgress;\n"
-    "      if (fract(fx) < 0.62 && (uBars.w - vUV.y) / (uBars.w - uBars.y) < h) m = vec4(0.36, 0.86, 0.45, 1.0);\n"
+    "      if (fract(fx) < 0.62 && (uBars.w - vUV.y) / (uBars.w - uBars.y) < h) m = vec4(uColA, 1.0);\n"
     "    }\n"
     "    if (uProgRect.z > uProgRect.x && vUV.x > uProgRect.x && vUV.x < uProgRect.z && vUV.y > uProgRect.y && vUV.y < uProgRect.w) {\n"
     "      float a = (vUV.x - uProgRect.x) / (uProgRect.z - uProgRect.x) < uProgVal ? 0.92 : 0.24;\n"
@@ -843,14 +985,21 @@ static const char *FS =
     "  if (uStyle == 10) uv = (uv - 0.5) / (1.0 + 0.06 * sin(t * 6.2832)) + 0.5;\n"     // pulse
     "  if (uStyle == 11) { float k = clamp(uSince / 450.0, 0.0, 1.0);\n"                 // rise
     "    uv.y -= (1.0 - k) * (1.0 - k) * 0.45; appear = k; }\n"
+    "  if (uWave > 0.0) uv.y += sin(uv.x * uAspect * 1.3 - t * 3.0) * uWave;\n"          // Motion: wave
     "  float x = uv.x;\n"
     "  if (uStyle == 4) { float r = clamp(uSince / 900.0, 0.0, 1.0) * 1.08;\n"            // typewriter
     "    appear = 1.0 - smoothstep(r - 0.06, r, x); }\n"
+    "  if (uFx == 1) { float k = clamp((uFxK * 1.4 - x) / 0.4, 0.0, 1.0);\n"            // in letter by letter
+    "    uv.y -= (1.0 - k) * (1.0 - k) * 0.35; appear *= k; }\n"
+    "  if (uFx == 2) appear *= 1.0 - smoothstep(0.97 - uFxK, 1.0 - uFxK, x);\n"          // out: backspace
+    "  if (uFx == 3) { vec2 q = floor(uv / (uTexel * 4.0));\n"                           // out: dissolve
+    "    appear *= step(uFxK, fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453)); }\n"
     "  float a = S(uv);\n"
     "  float o = 0.0;\n"
     "  for (int i = 0; i < 8; i++) { float an = float(i) * 0.7853982;\n"
-    "    o = max(o, S(uv + vec2(cos(an), sin(an)) * uTexel * 3.0)); }\n"
+    "    o = max(o, S(uv + vec2(cos(an), sin(an)) * uTexel * uOutW)); }\n"
     "  vec3 base = uColA;\n"
+    "  if (uGrad > 0 && uUVOff.y == 0.0) base = mix(uColA, uColB, clamp(uGrad == 1 ? x : uv.y, 0.0, 1.0));\n"   // Colour fill
     "  if (uStyle == 2) base = x < uProgress ? uColB : uColA * 0.6;\n"                    // karaoke
     "  if (uStyle == 5) base = hue(x * 0.8 - t * 0.15);\n"                               // rainbow
     "  if (uStyle == 6) base = mix(uColA, uColB, x);\n"                                  // gradient
@@ -871,18 +1020,19 @@ static const char *FS =
     "    float h = max(rim, g);\n"
     "    al = max(a, h);\n"
     "    col = (core * a + uColA * h * (1.0 - a)) / max(al, 1e-4);\n"
-    "  } else if (uGlow > 0.0) {\n"                                                       // glow
-    "    float g = B(uv) * uGlow * 0.55;\n"
-    "    al = max(a, max(g, o * uOutline * 0.5));\n"
-    "    col = (base * a + uColB * g * (1.0 - a)) / max(al, 1e-4);\n"
-    "  } else if (uStyle == 12) {\n"                                                      // coloured drop shadow
+    "  } else if (uStyle == 12) {\n"                                                     // coloured drop shadow, glow under it
     "    float sh = 0.0;\n"
     "    for (int i = 1; i <= 6; i++) sh = max(sh, S(uv - vec2(float(i), float(i)) * uTexel));\n"
-    "    al = max(a, sh);\n"
-    "    col = (base * a + uColB * 0.6 * sh * (1.0 - a)) / max(al, 1e-4);\n"
-    "  } else {\n"
-    "    al = max(a, o * uOutline);\n"
-    "    col = base * (a / max(max(a, o), 1e-4));\n"
+    "    float la = max(a, sh), g = B(uv) * uGlow * 0.55;\n"
+    "    vec3 lit = (base * a + uColB * 0.6 * sh * (1.0 - a)) / max(la, 1e-4);\n"
+    "    al = la + g * (1.0 - la);\n"
+    "    col = (lit * la + uGlowC * g * (1.0 - la)) / max(al, 1e-4);\n"
+    "  } else {\n"                                                                       // letters + outline, glow under them
+    "    float la = max(a, o * uOutline * (uGlow > 0.0 ? 0.5 : 1.0));\n"
+    "    vec3 lit = mix(uOutC, base, a / max(max(a, o * sign(uOutline)), 1e-4));\n"
+    "    float g = B(uv) * uGlow * 0.55;\n"
+    "    al = la + g * (1.0 - la);\n"
+    "    col = (lit * la + uGlowC * g * (1.0 - la)) / max(al, 1e-4);\n"
     "  }\n"
     "  al *= uAlpha * appear;\n"
     "  oColor = vec4(col * uBright * al, al);\n"
@@ -940,12 +1090,23 @@ static const char *FS =
 #define WID_TEX_H 448
 static bool g_glTried, g_ready;
 static GLuint g_prog, g_vao, g_tex, g_menuTex, g_widTex;
-static GLint u_rainbow, u_wordn, u_wordx, u_hueoff;
-static GLint u_prect, u_pval, u_uvoff, u_bars, u_glow, u_sub, u_sky, u_rect, u_mvp, u_expand, u_c, u_r, u_u, u_z, u_tex, u_uvmax, u_texel, u_style, u_menu,
+static GLint u_rainbow, u_wordn, u_wordx, u_hueoff, u_fx, u_fxk, u_wave, u_glowc, u_outc, u_outw, u_grad;
+static GLint u_spin, u_spina, u_prect, u_pval, u_uvoff, u_bars, u_glow, u_sub, u_sky, u_rect, u_mvp, u_expand, u_c, u_r, u_u, u_z, u_tex, u_uvmax, u_texel, u_style, u_menu,
     u_colA, u_colB, u_bright, u_alpha, u_outline, u_time, u_progress, u_since, u_aspect;
 static int g_textW, g_textH;          // size of the text in the texture, 0 = nothing
 static int g_nextW, g_nextH;          // next line (texture rows TEX_H..), 0 = none
 static float g_alpha, g_progress, g_since;
+// Line animation: the old line's pixels go to the "previous" texture rows when the next line
+// starts and leave from there (Exit); g_enterPick = this line's Entrance when it is Random.
+#define ENTER_MS 550.0f
+#define EXIT_MS 450.0f
+static int g_enterPick = 1, g_exitKind, g_exW, g_exH;
+static float g_exRowsK = 1, g_glowBase, g_lineHue = 0.55f, g_exPal[3];   // g_exPal: the leaving line keeps its colour   // g_lineHue: Colour fill, new colour every line
+static float g_exScrX, g_scrX;   // screen centres (NDC x) of the old / this line
+static int g_scrTurn;   // On the screen, Left and right in turn: lines so far
+static bool g_screenDraw;   // draw_text is drawing on the screen (screen basis)
+static bool g_paused;   // the song is paused and its line kept (When the music pauses)
+static double g_exStart = -1e9;
 static float g_fwdX = 0, g_fwdZ = -1; // smoothed horizontal camera direction
 static float g_camX = 0, g_camZ = -1; // camera direction now (horizontal)
 static float g_ancX = 0, g_ancZ = -1; // "around you": heading the line hangs off (per follow mode)
@@ -1022,12 +1183,13 @@ static void gl_init(void)
         return;
     }
 #define LOC(v, n) v = glGetUniformLocation_(g_prog, n);
-    LOC(u_prect, "uProgRect") LOC(u_pval, "uProgVal") LOC(u_uvoff, "uUVOff") LOC(u_bars, "uBars") LOC(u_glow, "uGlow") LOC(u_sub, "uSub")LOC(u_sky, "uSky") LOC(u_rect, "uRect") LOC(u_mvp, "uMVP") LOC(u_expand, "uExpand") LOC(u_c, "uC")
+    LOC(u_spin, "uSpin") LOC(u_spina, "uSpinA") LOC(u_prect, "uProgRect") LOC(u_pval, "uProgVal") LOC(u_uvoff, "uUVOff") LOC(u_bars, "uBars") LOC(u_glow, "uGlow") LOC(u_sub, "uSub")LOC(u_sky, "uSky") LOC(u_rect, "uRect") LOC(u_mvp, "uMVP") LOC(u_expand, "uExpand") LOC(u_c, "uC")
     LOC(u_r, "uR") LOC(u_u, "uU") LOC(u_z, "uZ") LOC(u_tex, "uTex") LOC(u_uvmax, "uUVMax")
     LOC(u_texel, "uTexel") LOC(u_style, "uStyle") LOC(u_menu, "uMenu") LOC(u_colA, "uColA")
     LOC(u_colB, "uColB") LOC(u_bright, "uBright") LOC(u_alpha, "uAlpha") LOC(u_outline, "uOutline")
     LOC(u_time, "uTime") LOC(u_progress, "uProgress") LOC(u_since, "uSince") LOC(u_aspect, "uAspect")
     LOC(u_rainbow, "uRainbow") LOC(u_wordn, "uWordN") LOC(u_wordx, "uWordX") LOC(u_hueoff, "uHueOff")
+    LOC(u_fx, "uFx") LOC(u_fxk, "uFxK") LOC(u_wave, "uWave") LOC(u_glowc, "uGlowC") LOC(u_outc, "uOutC") LOC(u_outw, "uOutW") LOC(u_grad, "uGrad")
     glUseProgram_(g_prog);
     glUniform1i_(u_tex, 15);
     glUseProgram_((GLuint)prevProg);
@@ -1097,16 +1259,16 @@ static bool canvas_init(Canvas *c, int w, int h)
     return true;
 }
 
-static HFONT font_q(int px, int weight, const wchar_t *face, int quality)
+static HFONT font_q(int px, int weight, const wchar_t *face, int quality, int italic)
 {
-    return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+    return CreateFontW(-px, 0, 0, 0, weight, italic, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
         CLIP_DEFAULT_PRECIS, quality, DEFAULT_PITCH, face);
 }
 
-static HFONT font(int px, int weight, const wchar_t *face) { return font_q(px, weight, face, ANTIALIASED_QUALITY); }
+static HFONT font(int px, int weight, const wchar_t *face) { return font_q(px, weight, face, ANTIALIASED_QUALITY, 0); }
 // Menu / widget text: ClearType natural widths. Plain antialiasing snaps Segoe UI advances to
 // whole pixels, which opens gaps ("W m enu") at some scales; ui_text averages the channels to grey.
-static HFONT ui_font(int px, int weight, const wchar_t *face) { return font_q(px, weight, face, CLEARTYPE_NATURAL_QUALITY); }
+static HFONT ui_font(int px, int weight, const wchar_t *face) { return font_q(px, weight, face, CLEARTYPE_NATURAL_QUALITY, 0); }
 
 static Canvas g_textCanvas;
 static HFONT g_lyricFont;
@@ -1151,9 +1313,10 @@ static bool draw_line(const wchar_t *text, bool wrap, int *pw, int *ph, float *r
     bool pixel = S.fontId == FONT_PIXEL;
     int P = pixel ? PIXK : 1;
     if (!g_lyricFont)
-        g_lyricFont = pixel ? font_q(78 / PIXK, WEIGHTS[S.fontWeight], L"Lexend", NONANTIALIASED_QUALITY)
-                            : font(78, WEIGHTS[S.fontWeight], FONTS[S.fontId]);
+        g_lyricFont = pixel ? font_q(78 / PIXK, WEIGHTS[S.fontWeight], L"Lexend", NONANTIALIASED_QUALITY, S.italic)
+                            : font_q(78, WEIGHTS[S.fontWeight], FONTS[S.fontId], ANTIALIASED_QUALITY, S.italic);
     SelectObject(c->dc, g_lyricFont);   // the particle atlas may have used the canvas
+    SetTextCharacterExtra(c->dc, (int)lroundf((pixel ? 78 / PIXK : 78) * S.spacing / 100.0f));
     SetTextColor(c->dc, RGB(255, 255, 255));
     g_pixK = P;
     g_org = pixel ? 2 : PAD;
@@ -1168,9 +1331,10 @@ static bool draw_line(const wchar_t *text, bool wrap, int *pw, int *ph, float *r
         if (g_fitFont) DeleteObject(g_fitFont);
         int px = (int)((pixel ? 78 / PIXK : 78) * (float)avail / full.cx * 0.97f);
         if (px < 6) px = 6;
-        g_fitFont = pixel ? font_q(px, WEIGHTS[S.fontWeight], L"Lexend", NONANTIALIASED_QUALITY)
-                          : font(px, WEIGHTS[S.fontWeight], FONTS[S.fontId]);
+        g_fitFont = font_q(px, WEIGHTS[S.fontWeight], pixel ? L"Lexend" : FONTS[S.fontId],
+                           pixel ? NONANTIALIASED_QUALITY : ANTIALIASED_QUALITY, S.italic);
         SelectObject(c->dc, g_fitFont);
+        SetTextCharacterExtra(c->dc, (int)lroundf(px * S.spacing / 100.0f));
         GetTextExtentPoint32W(c->dc, text, len, &full);
         lineH = full.cy > 0 ? full.cy : 1;
     }
@@ -1247,6 +1411,7 @@ static void particles_atlas(void)
     Canvas *c = &g_textCanvas;
     HFONT f = font(96, FW_BOLD, L"Segoe UI Symbol");
     SelectObject(c->dc, f);
+    SetTextCharacterExtra(c->dc, 0);   // Letter spacing is for the lyrics only
     SetTextColor(c->dc, RGB(255, 255, 255));
     memset(c->bits, 0, (size_t)TEX_W * PART_CELL * 4);
     // two notes, two stars, heart, sparkle, confetti square, snowflake
@@ -1329,6 +1494,9 @@ static const Row ROWS[] = {
     { 0, K_SLIDER, L"This song only", L"Tylko ta piosenka", &g_songOff, -5000, 5000, 50, L" ms", L" ms",
       L"Extra timing for the song playing now. It is remembered and comes back every time this song plays. Added to Timing.",
       L"Dodatkowe przesunięcie dla piosenki, która teraz gra. Zostaje zapamiętane i wraca, gdy ta piosenka zagra znowu. Dodawane do synchronizacji." },
+    { 0, K_CHOICE, L"When the music pauses", L"Gdy muzyka jest wstrzymana", &S.pauseShow, 0, PAUSE_COUNT - 1, 1, NULL, NULL,
+      L"What the lyrics do while the song is paused: go away, or keep the line where it stopped (as it is or dimmed).",
+      L"Co robi tekst, gdy piosenka jest wstrzymana: znika albo zostaje linijka, na której stanęła (zwykła lub przygaszona)." },
     { 0, K_TOGGLE, L"In the main menu and loading", L"W menu głównym i przy wczytywaniu", &S.lobby, 0, 1, 1, NULL, NULL,
       L"Shows the lyrics outside a world too: main menu, loading screens.",
       L"Pokazuje tekst także poza światem: w menu głównym i na ekranach wczytywania." },
@@ -1362,7 +1530,15 @@ static const Row ROWS[] = {
       L"Kliknij numer, aby zapisać wszystko, co teraz masz ustawione, jako ten preset. Szare numery są puste, jasny zostanie zastąpiony. Potem wybierzesz go w każdej chwili z listy Preset powyżej." },
     HEAD(1, L"Text", L"Tekst"),
     { 1, K_CHOICE, L"Style", L"Styl", &S.style, 0, STYLE_COUNT - 1, 1, NULL, NULL,
-      L"How the line appears and moves.", L"Jak linijka się pojawia i porusza." },
+      L"The look of the line: colours, shape and its own effect. Animation below adds an entrance, an exit and motion to any style.",
+      L"Wygląd linijki: kolory, kształt i własny efekt. Animacja niżej dodaje wejście, wyjście i ruch do każdego stylu." },
+    { 1, K_CHOICE, L"Long lines", L"Długie linijki", &S.wrap, 0, WRAP_COUNT - 1, 1, NULL, NULL,
+      L"Rows under each other for long lines. Word styles keep one row, smaller.",
+      L"Wiersze jeden pod drugim dla długich linijek. Style słów: jeden wiersz, mniejszy." },
+    { 1, K_SLIDER, L"Brightness", L"Jasność", &S.skyBrightness, 25, 400, 5, L"%", L"%",
+      L"Text brightness in the sky and around you (not on the screen).",
+      L"Jasność tekstu na niebie i przy graczu (nie dotyczy ekranu)." },
+    HEAD(1, L"Colour", L"Barwy"),
     { 1, K_CHOICE, L"Colours", L"Kolory", &S.palette, 0, PAL_TOTAL - 1, 1, NULL, NULL,
       L"Main and accent colour of the text. From the album cover takes them from the cover. Rainbow gives every word its own colour; the colours flow, and jump on the beat when Pulse with the music is on.",
       L"Główny i dodatkowy kolor tekstu. Z okładki albumu bierze je z okładki. Tęcza daje każdemu słowu własny kolor; kolory płyną i przeskakują w rytm, gdy włączony jest puls w rytm muzyki." },
@@ -1372,18 +1548,44 @@ static const Row ROWS[] = {
     { 1, K_TEXT, L"Colour code", L"Kod koloru", &g_hexRow, 0, 0, 0, NULL, NULL,
       L"Type an exact colour as #RRGGBB (or #RGB), e.g. #FF8800, and press Enter. It switches Colours to Own colour.",
       L"Wpisz dokładny kolor jako #RRGGBB (albo #RGB), np. #FF8800, i naciśnij Enter. Ustawia Kolory na Własny kolor." },
+    { 1, K_CHOICE, L"Colour fill", L"Rozłożenie koloru", &S.fill, 0, FILL_COUNT - 1, 1, NULL, NULL,
+      L"One colour, a gradient from the main to the accent colour across or down the line, or a new rainbow colour for every line.",
+      L"Jeden kolor, gradient od głównego do dodatkowego koloru w poziomie albo w pionie, albo nowy kolor tęczy dla każdej linijki." },
+    HEAD(1, L"Letters", L"Litery"),
     { 1, K_CHOICE, L"Font", L"Czcionka", &S.fontId, 0, FONT_COUNT - 1, 1, NULL, NULL,
       L"Typeface of the lyrics.", L"Krój pisma tekstu piosenki." },
     { 1, K_CHOICE, L"Weight", L"Grubość", &S.fontWeight, 0, WEIGHT_COUNT - 1, 1, NULL, NULL,
       L"How bold the lyrics are.", L"Jak gruby (pogrubiony) jest tekst piosenki." },
+    { 1, K_TOGGLE, L"Italic", L"Kursywa", &S.italic, 0, 1, 1, NULL, NULL,
+      L"Slanted letters.", L"Pochylone litery." },
+    { 1, K_SLIDER, L"Letter spacing", L"Odstęp liter", &S.spacing, -10, 40, 5, L"%", L"%",
+      L"More or less room between the letters (Windows). 0 = the font's own.",
+      L"Więcej albo mniej miejsca między literami (Windows). 0 = jak w czcionce." },
     { 1, K_TOGGLE, L"Capitals", L"Wielkie litery", &S.caps, 0, 1, 1, NULL, NULL,
       L"Writes the lyrics in CAPITAL LETTERS.", L"Pisze tekst WIELKIMI LITERAMI." },
-    { 1, K_CHOICE, L"Long lines", L"Długie linijki", &S.wrap, 0, WRAP_COUNT - 1, 1, NULL, NULL,
-      L"Rows under each other for long lines. Word styles keep one row, smaller.",
-      L"Wiersze jeden pod drugim dla długich linijek. Style słów: jeden wiersz, mniejszy." },
-    { 1, K_SLIDER, L"Brightness", L"Jasność", &S.skyBrightness, 25, 400, 5, L"%", L"%",
-      L"Text brightness in the sky and around you (not on the screen).",
-      L"Jasność tekstu na niebie i przy graczu (nie dotyczy ekranu)." },
+    HEAD(1, L"Glow and outline", L"Poświata i obrys"),
+    { 1, K_SLIDER, L"Glow", L"Poświata", &S.glow, 0, 100, 5, L"%", L"%",
+      L"A soft light around the letters. 0 = off; the Glow style always has it.",
+      L"Miękkie światło wokół liter. 0 = wył.; styl Poświata ma je zawsze." },
+    { 1, K_CHOICE, L"Glow colour", L"Kolor poświaty", &S.glowCol, 0, GLOWC_COUNT - 1, 1, NULL, NULL,
+      L"Colour of the glow. Dark shadow makes the text easier to read on a bright sky.",
+      L"Kolor poświaty. Ciemny cień poprawia czytelność na jasnym niebie." },
+    { 1, K_CHOICE, L"Outline", L"Obrys", &S.outline, 0, OUTLINE_COUNT - 1, 1, NULL, NULL,
+      L"The edge around each letter.", L"Krawędź wokół każdej litery." },
+    { 1, K_CHOICE, L"Outline colour", L"Kolor obrysu", &S.outlineCol, 0, OUTC_COUNT - 1, 1, NULL, NULL,
+      L"Colour of the edge around the letters.", L"Kolor krawędzi wokół liter." },
+    HEAD(1, L"Animation", L"Animacja"),
+    { 1, K_CHOICE, L"Entrance", L"Wejście", &S.enterFx, 0, ENTER_COUNT - 1, 1, NULL, NULL,
+      L"How a new line comes in. Style's own keeps the style's entry; Random picks another one for every line.",
+      L"Jak pojawia się nowa linijka. Jak w stylu zostawia wejście stylu; Losowo wybiera inne dla każdej linijki." },
+    { 1, K_CHOICE, L"Exit", L"Wyjście", &S.exitFx, 0, EXIT_COUNT - 1, 1, NULL, NULL,
+      L"How the old line leaves when the next one comes. None = it simply changes.",
+      L"Jak znika stara linijka, gdy przychodzi następna. Brak = po prostu się zmienia." },
+    { 1, K_CHOICE, L"Motion", L"Ruch", &S.motion, 0, MOTION_COUNT - 1, 1, NULL, NULL,
+      L"How the text moves while it shows. Shake is stronger on the beat when Pulse with the music is on.",
+      L"Jak tekst się porusza, gdy jest widoczny. Drżenie jest mocniejsze w rytm, gdy włączony jest puls w rytm muzyki." },
+    { 1, K_SLIDER, L"Motion strength", L"Siła ruchu", &S.motionAmt, 10, 200, 10, L"%", L"%",
+      L"How far the text moves.", L"Jak mocno tekst się porusza." },
     HEAD(1, L"Extras", L"Dodatki"),
     { 1, K_TOGGLE, L"Next line below", L"Następna linijka pod spodem", &S.nextLine, 0, 1, 1, NULL, NULL,
       L"Shows the upcoming line, smaller, under the current one.", L"Pokazuje kolejną linijkę, mniejszą, pod obecną." },
@@ -1396,6 +1598,9 @@ static const Row ROWS[] = {
     { 1, K_CHOICE, L"Particles", L"Cząsteczki", &S.particles, 0, PARTS_COUNT - 1, 1, NULL, NULL,
       L"Little notes, stars, hearts, sparkles, confetti or snow around the text.",
       L"Małe nutki, gwiazdki, serduszka, iskierki, konfetti albo śnieg wokół tekstu." },
+    { 1, K_CHOICE, L"Moment effect", L"Efekt chwili", &S.moment, 0, MOMENT_COUNT - 1, 1, NULL, NULL,
+      L"A burst at special moments: sparks fly from each word as it is sung, or notes burst out, a shooting star or a firework crosses the sky when a new line starts.",
+      L"Wybuch w ważnych chwilach: iskry lecą z każdego śpiewanego słowa, albo przy nowej linijce wybuchają nutki, niebo przecina spadająca gwiazda lub fajerwerk." },
     { 1, K_SLIDER, L"Pulse with the music", L"Puls w rytm muzyki", &S.pulse, 0, 100, 5, L"%", L"%",
       L"Text and particles pulse with the sound of your PC (Windows). Only the loudness is read, nothing is recorded. 0 = off.",
       L"Tekst i cząsteczki pulsują w rytm dźwięku z komputera (Windows). Czytana jest tylko głośność, nic nie jest nagrywane. 0 = wył." },
@@ -1411,6 +1616,9 @@ static const Row ROWS[] = {
       L"Size of the text in the sky.", L"Wielkość tekstu na niebie." },
     { 2, K_SLIDER, L"Height above the horizon", L"Wysokość nad horyzontem", &S.skyElevation, 5, 80, 1, L"°", L"°",
       L"How high above the horizon the text hangs.", L"Jak wysoko nad horyzontem wisi tekst." },
+    { 2, K_CHOICE, L"Clouds", L"Chmury", &S.clouds, 0, CLOUDS_COUNT - 1, 1, NULL, NULL,
+      L"Whether clouds pass over the text. Auto: the text goes in front of Aurora Shaders' clouds and behind the game's own.",
+      L"Czy chmury przesuwają się po tekście. Automatycznie: tekst jest przed chmurami Aurora Shaders, a za zwykłymi chmurami gry." },
 
     HEAD(3, L"Position", L"Położenie"),
     { 3, K_CHOICE, L"Placement", L"Ustawienie", &S.worldPlace, 0, PLACE_COUNT - 1, 1, NULL, NULL,
@@ -1429,7 +1637,7 @@ static const Row ROWS[] = {
       L"Size of the text around you.", L"Wielkość tekstu przy graczu." },
     { 3, K_TOGGLE, L"Visible through walls", L"Widoczny przez ściany", &S.worldWalls, 0, 1, 1, NULL, NULL,
       L"Shows the text even when blocks are in the way.", L"Pokazuje tekst, nawet gdy zasłaniają go bloki." },
-    HEAD(3, L"Movement", L"Ruch"),
+    HEAD(3, L"Following", L"Podążanie"),
     { 3, K_CHOICE, L"Following", L"Podążanie", &S.worldFollow, 0, FOLLOW_COUNT - 1, 1, NULL, NULL,
       L"How the text follows you. Stays in the world: each line stays where it appeared and you can walk past it.",
       L"Jak tekst za tobą podąża. Zostaje w świecie: linijka zostaje tam, gdzie się pojawiła, i możesz ją minąć." },
@@ -1443,21 +1651,28 @@ static const Row ROWS[] = {
       L"Never lets the text drift far from where you look (not in Stays in the world).",
       L"Nie pozwala, by tekst uciekł daleko od wzroku (nie w trybie Zostaje w świecie)." },
     { 3, K_TOGGLE, L"Gentle floating", L"Delikatne unoszenie", &S.worldFloat, 0, 1, 1, NULL, NULL,
-      L"The text bobs gently up and down.", L"Tekst lekko unosi się i opada." },
+      L"The text bobs gently up and down here. Look > Animation > Motion moves it in every mode.",
+      L"Tekst lekko unosi się i opada tutaj. Wygląd > Animacja > Ruch porusza nim w każdym trybie." },
 
     HEAD(4, L"On the screen", L"Na ekranie"),
     { 4, K_SLIDER, L"Size", L"Rozmiar", &S.screenSize, 25, 300, 5, L"%", L"%",
       L"Size of the text on the screen.", L"Wielkość tekstu na ekranie." },
     { 4, K_SLIDER, L"Position from the top", L"Pozycja od góry", &S.screenY, 5, 95, 1, L"%", L"%",
       L"How far down the screen the text sits.", L"Jak nisko na ekranie jest tekst." },
+    { 4, K_CHOICE, L"Side", L"Strona", &S.screenSide, 0, SIDE_COUNT - 1, 1, NULL, NULL,
+      L"Where the line sits across the screen. In turn: every new line moves to the other side.",
+      L"Gdzie w poziomie stoi linijka. Na zmianę: każda nowa linijka przechodzi na drugą stronę." },
 
     HEAD(5, L"Panel", L"Panel"),
     { 5, K_TOGGLE, L"Show what is playing", L"Pokazuj, co gra", &S.widget, 0, 1, 1, NULL, NULL,
       L"A small panel with the cover, title and artist of the song.",
       L"Mały panel z okładką, tytułem i wykonawcą piosenki." },
-    { 5, K_CHOICE, L"Look", L"Wygląd", &S.widgetStyle, 0, WSTYLE_COUNT - 1, 1, NULL, NULL,
-      L"Panel look: no background, glass, card or a single line.",
-      L"Wygląd panelu: bez tła, szkło, karta albo jedna linijka." },
+    { 5, K_CHOICE, L"Layout", L"Układ", &S.widgetLayout, 0, WLAY_COUNT - 1, 1, NULL, NULL,
+      L"What the panel shows: title and artist in two rows, everything in one line, or only the cover.",
+      L"Co pokazuje panel: tytuł i wykonawcę w dwóch wierszach, wszystko w jednej linijce albo samą okładkę." },
+    { 5, K_CHOICE, L"Background", L"Tło", &S.widgetBg, 0, WBG_COUNT - 1, 1, NULL, NULL,
+      L"Behind the panel: nothing (text with a soft shadow), dark glass or a card.",
+      L"Za panelem: nic (tekst z miękkim cieniem), ciemne szkło albo karta." },
     { 5, K_CHOICE, L"Place", L"Miejsce", &S.widgetCorner, 0, 4, 1, NULL, NULL,
       L"A corner, or drag the panel anywhere with the mouse while this menu is open.",
       L"Róg ekranu albo przy otwartym menu chwyć panel myszką i przeciągnij go, gdzie chcesz." },
@@ -1468,6 +1683,19 @@ static const Row ROWS[] = {
       L"Cienka linia w panelu pokazująca, ile piosenki już minęło." },
     { 5, K_TOGGLE, L"Album cover", L"Okładka", &S.widgetCover, 0, 1, 1, NULL, NULL,
       L"Shows the album cover from your music player.", L"Pokazuje okładkę albumu z odtwarzacza." },
+    { 5, K_CHOICE, L"Cover shape", L"Kształt okładki", &S.widgetShape, 0, WSHAPE_COUNT - 1, 1, NULL, NULL,
+      L"Vinyl record: a round record with grooves that turns while music plays.",
+      L"Płyta winylowa: okrągła płyta z rowkami, która kręci się, gdy gra muzyka." },
+    { 5, K_CHOICE, L"Equaliser", L"Słupki korektora", &S.widgetEq, 0, WEQ_COUNT - 1, 1, NULL, NULL,
+      L"The small bouncing bars while music plays. Cover colour takes the strongest colour of the album cover.",
+      L"Małe skaczące słupki, gdy gra muzyka. Kolor okładki bierze najmocniejszy kolor z okładki albumu." },
+    HEAD(5, L"Animation", L"Animacja"),
+    { 5, K_CHOICE, L"When a song starts", L"Gdy zaczyna się utwór", &S.widgetAnim, 0, WANIM_COUNT - 1, 1, NULL, NULL,
+      L"How the panel comes in for a new song. Slide in also slides it out when it hides.",
+      L"Jak panel wchodzi przy nowym utworze. Wjeżdża z boku: chowając się, też odjeżdża." },
+    { 5, K_CHOICE, L"Show the panel", L"Pokazuj panel", &S.widgetShow, 0, WSHOW_COUNT - 1, 1, NULL, NULL,
+      L"Always, or only for 8 seconds after a song starts (always while this menu is open).",
+      L"Zawsze albo tylko przez 8 sekund po starcie utworu (przy otwartym menu zawsze)." },
 };
 #define ROW_COUNT ((int)(sizeof ROWS / sizeof ROWS[0]))
 #define TAB_COUNT 6
@@ -1533,11 +1761,28 @@ static void row_value(const Row *r, wchar_t *out, int cap)
     else if (r->v == &S.fontWeight) _snwprintf(out, cap, L"%ls", TR(WEIGHT_EN, WEIGHT_PL)[v]);
     else if (r->v == &S.lobbyLook) _snwprintf(out, cap, L"%ls", TR(LOBBY_EN, LOBBY_PL)[v]);
     else if (r->v == &S.updates) _snwprintf(out, cap, L"%ls", TR(UPDATE_EN, UPDATE_PL)[v]);
-    else if (r->v == &S.widgetStyle) _snwprintf(out, cap, L"%ls", TR(WSTYLE_EN, WSTYLE_PL)[v]);
+    else if (r->v == &S.widgetLayout) _snwprintf(out, cap, L"%ls", TR(WLAY_EN, WLAY_PL)[v]);
+    else if (r->v == &S.widgetBg) _snwprintf(out, cap, L"%ls", TR(WBG_EN, WBG_PL)[v]);
+    else if (r->v == &S.widgetShape) _snwprintf(out, cap, L"%ls", TR(WSHAPE_EN, WSHAPE_PL)[v]);
+    else if (r->v == &S.widgetEq) _snwprintf(out, cap, L"%ls", TR(WEQ_EN, WEQ_PL)[v]);
+    else if (r->v == &S.widgetAnim) _snwprintf(out, cap, L"%ls", TR(WANIM_EN, WANIM_PL)[v]);
+    else if (r->v == &S.widgetShow) _snwprintf(out, cap, L"%ls", TR(WSHOW_EN, WSHOW_PL)[v]);
     else if (r->v == &S.worldPlace) _snwprintf(out, cap, L"%ls", TR(PLACE_EN, PLACE_PL)[v]);
     else if (r->v == &S.worldFollow) _snwprintf(out, cap, L"%ls", TR(FOLLOW_EN, FOLLOW_PL)[v]);
     else if (r->v == &S.wrap) _snwprintf(out, cap, L"%ls", TR(WRAP_EN, WRAP_PL)[v]);
     else if (r->v == &S.particles) _snwprintf(out, cap, L"%ls", TR(PARTS_EN, PARTS_PL)[v]);
+    else if (r->v == &S.enterFx) _snwprintf(out, cap, L"%ls", TR(ENTER_EN, ENTER_PL)[v]);
+    else if (r->v == &S.exitFx) _snwprintf(out, cap, L"%ls", TR(EXIT_EN, EXIT_PL)[v]);
+    else if (r->v == &S.motion) _snwprintf(out, cap, L"%ls", TR(MOTION_EN, MOTION_PL)[v]);
+    else if (r->v == &S.moment) _snwprintf(out, cap, L"%ls", TR(MOMENT_EN, MOMENT_PL)[v]);
+    else if (r->v == &S.glowCol) _snwprintf(out, cap, L"%ls", TR(GLOWC_EN, GLOWC_PL)[v]);
+    else if (r->v == &S.outline) _snwprintf(out, cap, L"%ls", TR(OUTLINE_EN, OUTLINE_PL)[v]);
+    else if (r->v == &S.outlineCol) _snwprintf(out, cap, L"%ls", TR(OUTC_EN, OUTC_PL)[v]);
+    else if (r->v == &S.fill) _snwprintf(out, cap, L"%ls", TR(FILL_EN, FILL_PL)[v]);
+    else if (r->v == &S.pauseShow) _snwprintf(out, cap, L"%ls", TR(PAUSE_EN, PAUSE_PL)[v]);
+    else if (r->v == &S.screenSide) _snwprintf(out, cap, L"%ls", TR(SIDE_EN, SIDE_PL)[v]);
+    else if (r->v == &S.clouds) _snwprintf(out, cap, L"%ls", TR(CLOUDS_EN, CLOUDS_PL)[v]);
+    else if (r->v == &S.spacing) _snwprintf(out, cap, v ? L"%+d%%" : L"%d%%", v);
     else if (r->v == &g_pick) {
         if (v < 0) _snwprintf(out, cap, L"%ls", TR(L"Your changes (not saved)", L"Twoje zmiany (niezapisane)"));
         else if (v < MYPRESET_COUNT)
@@ -1690,6 +1935,7 @@ static void row_changed(const Row *r)
         const int *p = PRESETS[S.preset];
         S.style = p[0]; S.palette = p[1]; S.nextLine = p[2]; S.background = p[3]; S.bgOpacity = p[4]; S.skyBrightness = p[5];
         S.fontId = p[6]; S.fontWeight = p[7]; S.caps = p[8];
+        S.italic = 0; S.spacing = 0; S.glow = 0; S.glowCol = 0; S.outline = 2; S.outlineCol = 0; S.fill = 0;   // as the look was made
         font_reset();
         return;
     }
@@ -1705,9 +1951,11 @@ static void row_changed(const Row *r)
         g_shownIdx = -2;   // draw the line again
     } else if (r->v == &g_songOff) {
         if (g_songKey[0]) g_songDirty = true; else g_songOff = 0;   // nothing playing: nothing to remember
-    } else if (r->tab == 1 && r->v != &S.particles && r->v != &S.pulse) {
+    } else if (r->tab == 1 && r->v != &S.particles && r->v != &S.pulse && r->v != &S.moment && r->v != &S.enterFx &&
+               r->v != &S.exitFx && r->v != &S.motion && r->v != &S.motionAmt) {   // these leave the look preset alone
         S.preset = 0;
-        if (r->v == &S.fontId || r->v == &S.fontWeight || r->v == &S.caps || r->v == &S.style) font_reset();
+        if (r->v == &S.fontId || r->v == &S.fontWeight || r->v == &S.caps || r->v == &S.style || r->v == &S.italic ||
+            r->v == &S.spacing) font_reset();
     }
 }
 
@@ -1884,7 +2132,7 @@ static void seg_label(const Row *r, int i, wchar_t *out, int cap)
     out[cap - 1] = 0;
 }
 
-static const int *const NEW_ROWS[] = { &S.breaks, &S.titleCard, &S.hue, &g_hexRow, &g_actSite, &S.worldPlace, &S.worldRun };
+static const int *const NEW_ROWS[] = { &S.enterFx, &S.exitFx, &S.motion, &S.moment, &S.italic, &S.spacing, &S.glow, &S.outline, &S.fill, &S.pauseShow, &S.screenSide, &S.clouds, &S.widgetEq, &S.widgetAnim, &S.widgetShow, &S.widgetLayout, &S.widgetBg, &S.widgetShape };
 
 static bool row_new(const Row *r)
 {
@@ -1912,6 +2160,12 @@ static const wchar_t *row_idle(const Row *r)
         return TR(L"Used only when Show lyrics is On screen, and in the main menu.", L"Działa tylko, gdy Pokazuj tekst = Na ekranie, oraz w menu głównym.");
     if (r->tab == 5 && r->kind != K_HEADER && r->v != &S.widget && !S.widget)
         return TR(L"Turn on Show what is playing first.", L"Najpierw włącz Pokazuj, co gra.");
+    if (r->v == &S.widgetCover && S.widgetLayout == WLAY_COVER)
+        return TR(L"Cover only always shows the cover.", L"Sama okładka zawsze ją pokazuje.");
+    if (r->v == &S.widgetShape && !S.widgetCover && S.widgetLayout != WLAY_COVER)
+        return TR(L"Turn on Album cover first.", L"Najpierw włącz Okładkę.");
+    if (r->v == &S.widgetEq && S.widgetLayout == WLAY_COVER)
+        return TR(L"Cover only has no equaliser.", L"Sama okładka nie ma słupków.");
     if (r->v == &S.lobbyLook && !S.lobby)
         return TR(L"Turn on In the main menu and loading first.", L"Najpierw włącz W menu głównym i przy wczytywaniu.");
     if (r->v == &S.bgOpacity && !S.background)
@@ -1922,6 +2176,24 @@ static const wchar_t *row_idle(const Row *r)
         return TR(L"Not used on the screen.", L"Nie dotyczy ekranu.");
     if (r->v == &S.worldRun && S.worldPlace != 1 && S.worldPlace != 5)
         return TR(L"Only for placements in turn.", L"Tylko dla ustawień na zmianę.");
+    if ((r->v == &S.palette || r->v == &S.hue || r->v == &g_hexRow) && S.fill == FILL_LINE)
+        return TR(L"Colour fill: New colour every line picks the colours.", L"Rozłożenie koloru: Nowy kolor co linijkę wybiera kolory.");
+    if (r->v == &S.motionAmt && !S.motion)
+        return TR(L"Pick a Motion first.", L"Najpierw wybierz Ruch.");
+    if ((r->v == &S.glow || r->v == &S.glowCol || r->v == &S.outline || r->v == &S.outlineCol) && S.style == 7)
+        return TR(L"The Neon style has its own glow and edge.", L"Styl Neon ma własną poświatę i krawędź.");
+    if (r->v == &S.glow && S.style == 1)
+        return TR(L"The Glow style always glows fully.", L"Styl Poświata zawsze świeci w pełni.");
+    if (r->v == &S.glowCol && !S.glow && S.style != 1)
+        return TR(L"Turn up Glow first.", L"Najpierw zwiększ Poświatę.");
+    if (r->v == &S.outlineCol && !S.outline)
+        return TR(L"Outline is off.", L"Obrys jest wyłączony.");
+    if (r->v == &S.fill && (S.fill == 1 || S.fill == 2) && (S.palette == PAL_RAINBOW ||
+        S.style == 2 || S.style == 5 || S.style == 6 || S.style == 7 || S.style == 8 || S.style == 13))
+        return TR(L"This style or Rainbow colours paint the text themselves; the gradient shows with the others.",
+                  L"Ten styl albo kolory Tęcza malują tekst po swojemu; gradient widać przy innych.");
+    if (r->v == &S.exitFx && S.mode == MODE_WORLD && S.worldFollow == FOLLOW_WORLD)
+        return TR(L"Stays in the world: the old line fades at its own spot.", L"Zostaje w świecie: stara linijka gaśnie na swoim miejscu.");
     if (r->v == &S.worldSpread && S.worldPlace == 0)
         return TR(L"Only for placements to the side.", L"Tylko dla ustawień z boku.");
     if (r->v == &S.worldFollowSpeed && S.worldFollow != 1)
@@ -2519,6 +2791,8 @@ static void menu_mouse(const InEvent *e, double now)
 // Built with the UI renderer at its on-screen size (ws = pixels per widget unit).
 static HFONT g_widTitleFont, g_widArtistFont;
 static float g_widFontScale, g_widTX = 22;   // g_widTX: where the text starts (widget units)
+static float g_widUW = WID_W;                // panel width in widget units (Cover only is square)
+static float g_widCov[3];                    // cover centre x, y and radius (widget units), for the vinyl spin
 static unsigned char g_shA[UI_MAX_W * WID_TEX_H], g_shB[UI_MAX_W * WID_TEX_H];
 
 static void widget_render(const wchar_t *title, const wchar_t *artist, const wchar_t *art, float ws)
@@ -2527,24 +2801,28 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
     if (ws > 4.0f) ws = 4.0f;
     Canvas *c = &g_uiCanvas;
     HDC dc = c->dc;
-    int st = S.widgetStyle;
+    int bgs = S.widgetBg;
     if (ws != g_widFontScale) {
         if (g_widTitleFont) { DeleteObject(g_widTitleFont); DeleteObject(g_widArtistFont); }
         g_widTitleFont = ui_font((int)(27 * ws + 0.5f), FW_BOLD, L"Segoe UI");
         g_widArtistFont = ui_font((int)(20 * ws + 0.5f), FW_SEMIBOLD, L"Segoe UI");
         g_widFontScale = ws;
     }
-    ui_begin((int)(WID_W * ws + 0.5f), (int)(WID_H * ws + 0.5f), ws);
-    if (st == WSTYLE_GLASS) ui_rect(0, 0, WID_W, WID_H, 30, 0, RGB(8, 8, 12), 110);
-    if (st == WSTYLE_CARD) {
-        ui_rect(0, 0, WID_W, WID_H, 26, 0, RGB(18, 15, 13), 228);
-        ui_rect(0, 0, WID_W, WID_H, 26, 1.2f, RGB(255, 214, 150), 54);
+    bool only = S.widgetLayout == WLAY_COVER, disc = S.widgetShape == WSHAPE_VINYL, round = S.widgetShape != WSHAPE_SQUARE;
+    g_widUW = only ? WID_H : WID_W;
+    ui_begin((int)(g_widUW * ws + 0.5f), (int)(WID_H * ws + 0.5f), ws);
+    if (bgs == WBG_GLASS) ui_rect(0, 0, g_widUW, WID_H, 30, 0, RGB(8, 8, 12), 110);
+    if (bgs == WBG_CARD) {
+        ui_rect(0, 0, g_widUW, WID_H, 26, 0, RGB(18, 15, 13), 228);
+        ui_rect(0, 0, g_widUW, WID_H, 26, 1.2f, RGB(255, 214, 150), 54);
     }
-    bool line = st == WSTYLE_LINE;
+    bool line = S.widgetLayout == WLAY_LINE;
     float cs = line ? 52 : WID_H - 24, cy = (WID_H - cs) / 2, tx = line ? 14 : 22;
     RECT all = { 0, 0, U.w, U.h };
-    if (S.widgetCover) {
-        float cx = line ? 8 : 12, rad = line ? 10 : 14;
+    g_widCov[2] = 0;
+    if (S.widgetCover || only) {
+        float cx = line ? 8 : 12, rad = round ? cs / 2 : line ? 10 : 14;
+        if (disc) { g_widCov[0] = cx + cs / 2; g_widCov[1] = cy + cs / 2; g_widCov[2] = cs / 2; }
         int px0 = (int)(cx * ws), py0 = (int)(cy * ws), pw = (int)(cs * ws + 0.5f);
         FillRect(dc, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
 #ifdef _WIN32
@@ -2579,17 +2857,33 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
             for (int x = px0; x < px0 + pw && x < U.w; x++) {
                 float k = rr_cov(x + 0.5f, y + 0.5f, px0 + h, py0 + h, h, h, rad * ws, 0);
                 const unsigned char *p = c->bits + (y * c->w + x) * 4;
-                if (k > 0) ui_px(y * U.w + x, p[0], p[1], p[2], (int)(k * (st == WSTYLE_MINIMAL ? 240 : 255)));
+                if (k > 0) ui_px(y * U.w + x, p[0], p[1], p[2], (int)(k * (bgs == WBG_NONE ? 240 : 255)));
             }
+        if (disc) {   // grooves and the centre hole (they turn with the cover in the shader); sizes for an 80-unit cover
+            float k = cs / 80, mx = cx + cs / 2, my = cy + cs / 2;
+            ui_rect(cx + 7 * k, cy + 7 * k, cx + cs - 7 * k, cy + cs - 7 * k, cs / 2, 0.8f, RGB(0, 0, 0), 70);
+            ui_rect(cx + 17 * k, cy + 17 * k, cx + cs - 17 * k, cy + cs - 17 * k, cs / 2, 0.8f, RGB(0, 0, 0), 55);
+            ui_rect(mx - 8 * k, my - 8 * k, mx + 8 * k, my + 8 * k, 8 * k, 0, RGB(20, 18, 22), 255);
+            ui_rect(mx - 2.5f * k, my - 2.5f * k, mx + 2.5f * k, my + 2.5f * k, 2.5f * k, 0, RGB(230, 224, 210), 255);
+        }
+        if (only && bgs == WBG_NONE) ui_rect(cx, cy, cx + cs, cy + cs, rad, 1.0f, RGB(255, 255, 255), 40);
         tx = cx + cs + 14;
     }
     g_widTX = tx;
+    if (only) {   // no text: just the cover
+        upload(g_widTex, U.w, U.h, GL_BGRA, g_uiPix);
+        g_widPW = U.w;
+        g_widPH = U.h;
+        return;
+    }
     // Text: title in the red channel, artist in the green one, one GDI pass for both.
     FillRect(dc, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
     float tr = WID_W - 66;
     if (line) {
         SelectObject(dc, g_widTitleFont);
-        float tw = fminf(ui_textw(g_widTitleFont, title), tr - tx);
+        RECT m = { 0, 0, 0, 0 };   // DrawText's own width: GetTextExtent runs short and the title lost letters to "..."
+        DrawTextW(dc, title, -1, &m, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        float tw = fminf(m.right / ws + 1, tr - tx);
         RECT r1 = { (LONG)(tx * ws), 0, (LONG)((tx + tw) * ws + 1), U.h };
         SetTextColor(dc, RGB(255, 0, 0));
         DrawTextW(dc, title, -1, &r1, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -2613,7 +2907,7 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
     }
     GdiFlush();
     int W = U.w, H = U.h < WID_TEX_H ? U.h : WID_TEX_H;
-    if (st == WSTYLE_MINIMAL || st == WSTYLE_LINE) {
+    if (bgs == WBG_NONE) {
         // Soft shadow so the text reads without a background: separable box blur of the coverage.
         int rad = (int)(2 * ws + 0.5f), ox = (int)(1 * ws + 0.5f), oy = (int)(2 * ws + 0.5f), win = 2 * rad + 1;
         for (int y = 0; y < H; y++)
@@ -2707,6 +3001,12 @@ static void hue3(float h, float *out)   // the shader's hue(), brightened like t
 
 static const float *pal_now(void)
 {
+    if (S.fill == FILL_LINE) {   // main: this line's hue; accent: lighter
+        static float lc[6];
+        hue3(g_lineHue, lc);
+        for (int i = 0; i < 3; i++) lc[i + 3] = lc[i] * 0.6f + 0.4f;
+        return lc;
+    }
     if (S.palette == PAL_OWN) {   // main: exactly the own colour; accent: a lighter version of it
         static float own[6];
         int c = S.ownRgb < 0 ? hue_rgb(S.hue) : S.ownRgb;
@@ -2773,12 +3073,16 @@ static void text_uniforms(void)
     glUniform2f_(u_uvmax, (float)g_textW / TEX_W, (float)g_textH / TEX_ROWS);
     glUniform2f_(u_texel, 1.0f / (float)(g_textW ? g_textW : 1), 1.0f / (float)(g_textH ? g_textH : 1));
     glUniform1i_(u_style, S.style);
-    glUniform1f_(u_glow, S.style == 1 ? 1.0f : 0.0f);
+    g_glowBase = S.style == 1 ? 1.0f : S.glow / 100.0f;
+    glUniform1f_(u_glow, g_glowBase);
+    glUniform1i_(u_fx, 0);
+    glUniform1f_(u_wave, S.motion == MOTION_WAVE && S.style != 3 ? fminf(0.11f, 0.09f * S.motionAmt / 100.0f) : 0.0f);   // more would cut letters at the row edges   // the Wave style waves already
     glUniform3f_(u_colA, pal[0], pal[1], pal[2]);
     glUniform1f_(u_alpha, g_alpha);
     glUniform1f_(u_aspect, g_textH ? (float)g_textW / g_textH : 1.0f);
-    glUniform1i_(u_rainbow, S.palette == PAL_RAINBOW);
-    if (S.palette == PAL_RAINBOW) {
+    glUniform1i_(u_grad, S.fill == 1 || S.fill == 2 ? S.fill : 0);
+    glUniform1i_(u_rainbow, S.palette == PAL_RAINBOW && S.fill != FILL_LINE);
+    if (S.palette == PAL_RAINBOW && S.fill != FILL_LINE) {
         float bx[32];
         int n = g_rowsK <= 1.01f ? (g_nw > 1 ? g_nw - 1 : 0) : -1;   // rows: word places unknown, flow by x
         if (n > 32) n = 32;
@@ -2809,7 +3113,14 @@ static void draw_setup(int sky, GLuint overlay, float outline, float brightness)
     glUniform1i_(u_sky, sky);
     glUniform3f_(u_colB, pal[3], pal[4], pal[5]);
     glUniform1f_(u_bright, brightness);
-    glUniform1f_(u_outline, outline);
+    static const float white[3] = { 1, 1, 1 }, black[3] = { 0, 0, 0 };
+    const float *gc = S.glowCol == 0 ? pal + 3 : S.glowCol == 1 ? pal : S.glowCol == 2 ? white : black;
+    const float *oc = S.outlineCol == 0 ? black : S.outlineCol == 1 ? white : S.outlineCol == 2 ? pal + 3 : pal;
+    float ok = S.outlineCol == 3 ? 0.35f : 1.0f;
+    glUniform3f_(u_glowc, gc[0], gc[1], gc[2]);
+    glUniform3f_(u_outc, oc[0] * ok, oc[1] * ok, oc[2] * ok);
+    glUniform1f_(u_outline, S.outline ? outline : 0.0f);
+    glUniform1f_(u_outw, OUTLINE_W[S.outline]);
     glUniform1f_(u_time, (float)fmod((g_lastMs - g_startMs) / 1000.0, 3600.0));
     glUniform1f_(u_progress, g_progress);
     glUniform1f_(u_since, g_since);
@@ -2821,6 +3132,7 @@ static void draw_setup(int sky, GLuint overlay, float outline, float brightness)
         glUniform2f_(u_uvmax, 1.0f, 1.0f);
         glUniform4f_(u_bars, 0, 0, 0, 0);
         glUniform4f_(u_prect, 0, 0, 0, 0);
+        glUniform4f_(u_spin, 0, 0, 0, 0);
         glUniform1f_(u_alpha, 1.0f);
     } else text_uniforms();
 }
@@ -2859,14 +3171,14 @@ static void put_word(const Basis *b, const Word *w, float dx, float dy, float sc
     put3(u_u, u, b->hh * scale);
     glUniform2f_(u_sub, (w->x0 - 12) / g_textW, (w->x1 + 12) / g_textW);
     float dim = state == 0 ? 0.55f : 1.0f, rb[3];
-    if (S.palette == PAL_RAINBOW) {   // each word its own colour
+    if (S.palette == PAL_RAINBOW && S.fill != FILL_LINE) {   // each word its own colour
         hue3((float)(w - g_w) * 0.137f + hue_off(), rb);
         pal = rb;
     }
     if (state == 1) glUniform3f_(u_colA, 0.5f + pal[0] * 0.5f, 0.5f + pal[1] * 0.5f, 0.5f + pal[2] * 0.5f);
     else glUniform3f_(u_colA, pal[0] * dim, pal[1] * dim, pal[2] * dim);
     glUniform1i_(u_style, 0);
-    glUniform1f_(u_glow, state == 1 ? 0.6f : 0.0f);   // the word being sung: soft accent glow
+    glUniform1f_(u_glow, state == 1 ? fmaxf(0.6f, g_glowBase) : g_glowBase);   // the word being sung: soft accent glow
     glUniform1f_(u_alpha, g_alpha * alpha);
     quad();
 }
@@ -3064,8 +3376,9 @@ static void break_dots(const Basis *b)
 #define NEXT_SCALE 0.6f   // next line height relative to the line
 
 // Particles: notes / stars rising from the top of the text. x, y in row half heights (y from the top edge).
-typedef struct { float x, y, vx, vy, g, age, life, rot, vr, size, hue; int glyph; } Part;
-#define PART_MAX 64
+// kind: 0 plain, 1 firework rocket (bursts when it dies), 2 shooting star (trail), 3 spark in its own hue.
+typedef struct { float x, y, vx, vy, g, age, life, rot, vr, size, hue; int glyph, kind; } Part;
+#define PART_MAX 128
 enum { PG_NOTE, PG_NOTE2, PG_STAR, PG_STAR2, PG_HEART, PG_SPARK, PG_CONFETTI, PG_SNOW };
 static Part g_parts[PART_MAX];
 static int g_nparts, g_partWord = -1;
@@ -3089,12 +3402,22 @@ static int part_glyph(void)
     }
 }
 
+static Part *part_new(int glyph, float x, float y)
+{
+    if (g_nparts >= PART_MAX) return NULL;
+    Part *q = &g_parts[g_nparts++];
+    memset(q, 0, sizeof *q);
+    q->glyph = glyph;
+    q->x = x; q->y = y;
+    q->hue = rnd01();
+    return q;
+}
+
 static void part_spawn(float x, float y)
 {
-    if (!S.particles || g_nparts >= PART_MAX) return;
-    Part *q = &g_parts[g_nparts++];
-    q->glyph = part_glyph();
-    q->x = x; q->y = y;
+    if (!S.particles) return;
+    Part *q = part_new(part_glyph(), x, y);
+    if (!q) return;
     q->vx = (rnd01() * 2 - 1) * 0.35f;
     q->vy = 0.45f + rnd01() * 0.5f;
     q->g = 0;
@@ -3124,6 +3447,50 @@ static void part_spawn(float x, float y)
     }
 }
 
+// Moment effects. A ring of n particles flying out of (x, y); hue < 0: each its own.
+static void moment_burst(float x, float y, int n, int glyph, float speed, int kind, float hue)
+{
+    for (int k = 0; k < n; k++) {
+        Part *q = part_new(glyph, x, y);
+        if (!q) return;
+        float an = (k + rnd01() * 0.6f) / n * 6.2832f, v = speed * (0.6f + rnd01() * 0.6f);
+        q->vx = cosf(an) * v;
+        q->vy = sinf(an) * v + speed * 0.3f;
+        q->g = speed * 1.2f;
+        q->life = 0.7f + rnd01() * 0.5f;
+        q->size = 0.2f + rnd01() * 0.12f;
+        q->vr = (rnd01() * 2 - 1) * 3;
+        q->kind = kind;
+        if (hue >= 0) q->hue = hue;
+    }
+}
+
+// A new line starts: notes burst out of it, a shooting star crosses above it, a rocket goes up.
+static void moment_line(float A)
+{
+    int m = S.moment;
+    if (m == 2 || m == 5)
+        for (int k = 0; k < 12; k++) {
+            Part *q = part_new(rnd01() < 0.5f ? PG_NOTE : PG_NOTE2, (rnd01() * 2 - 1) * A * 0.8f, -rnd01() * 1.6f * g_rowsK);
+            if (!q) break;
+            q->vx = q->x / fmaxf(A, 0.5f) * 1.8f + (rnd01() * 2 - 1) * 0.5f;
+            q->vy = 1.2f + rnd01() * 1.4f;
+            q->g = 2.2f;
+            q->life = 1.1f + rnd01() * 0.5f;
+            q->size = 0.3f + rnd01() * 0.2f;
+            q->vr = (rnd01() * 2 - 1) * 2.5f;
+        }
+    if (m == 3 || m == 5) {
+        float dir = rnd01() < 0.5f ? 1.0f : -1.0f;
+        Part *q = part_new(PG_STAR, -dir * (A + 1.5f), 2.2f + rnd01() * 1.2f);
+        if (q) { q->kind = 2; q->vx = dir * (2 * A + 3) / 1.1f; q->vy = -0.9f; q->life = 1.1f; q->size = 0.4f; }
+    }
+    if (m == 4 || m == 5) {
+        Part *q = part_new(PG_SPARK, (rnd01() * 2 - 1) * A * 0.6f, -0.5f);
+        if (q) { q->kind = 1; q->vy = 4.5f; q->g = 3.0f; q->life = 0.75f; q->size = 0.25f; }
+    }
+}
+
 // Per frame, at most PART_MAX small structs: ages and moves them, spawns a few while a line shows.
 static void particles_update(float dt, double now, bool lineShown, bool newLine)
 {
@@ -3133,10 +3500,27 @@ static void particles_update(float dt, double now, bool lineShown, bool newLine)
         q->vy -= q->g * dt;
         if (q->glyph == PG_SNOW) q->x += sinf(q->age * 2.0f + q->hue * 6.28f) * 0.15f * dt;
         q->x += q->vx * dt; q->y += q->vy * dt; q->rot += q->vr * dt;
-        if (q->age >= q->life) g_parts[i] = g_parts[--g_nparts]; else i++;
+        if (q->age < q->life) { i++; continue; }
+        Part dead = *q;
+        g_parts[i] = g_parts[--g_nparts];
+        if (dead.kind == 1) moment_burst(dead.x, dead.y, 18, PG_SPARK, 2.4f, 3, dead.hue);   // the rocket bursts
     }
-    if (!S.particles || !lineShown || !g_textH) return;
+    if (!lineShown || !g_textH) return;
     float A = (float)g_textW / g_textH * g_rowsK;   // half width in row half heights
+    static float lastSince;   // the menu preview loops its sample line: a new line every round
+    bool loop = g_shownIdx == -3 && g_since < lastSince;
+    lastSince = g_since;
+    if (S.moment && (newLine || loop)) moment_line(A);
+    if (newLine) g_partWord = -1;
+    int cur = -1;   // a word starting to be sung sends one up from its place (one row only)
+    for (int i = 0; i < g_nw; i++) if (g_since >= g_w[i].at) cur = i;
+    if (cur != g_partWord && cur >= 0 && g_rowsK <= 1.01f) {
+        float wx = ((g_w[cur].x0 + g_w[cur].x1) / 2 - g_textW / 2.0f) / (g_textH / 2.0f);
+        part_spawn(wx, 0.0f);
+        if (S.moment == 1 || S.moment == 5) moment_burst(wx, -0.4f, 7, PG_SPARK, 1.8f, 0, -1);
+    }
+    g_partWord = cur;
+    if (!S.particles) return;
     int burst = S.particles == 6 ? 14 : S.particles == 8 ? 8 : 5;
     if (newLine) for (int k = 0; k < burst; k++) part_spawn((rnd01() * 2 - 1) * A * 0.9f, rnd01() * 0.3f);
     if (now >= g_partNext) {
@@ -3144,11 +3528,6 @@ static void particles_update(float dt, double now, bool lineShown, bool newLine)
         g_partNext = now + (S.particles == 5 ? 120 + rnd01() * 140 : S.particles == 7 ? 180 + rnd01() * 200 :
                             300 + rnd01() * 350);
     }
-    int cur = -1;   // a word starting to be sung sends one up from its place (one row only)
-    for (int i = 0; i < g_nw; i++) if (g_since >= g_w[i].at) cur = i;
-    if (cur != g_partWord && cur >= 0 && g_rowsK <= 1.01f)
-        part_spawn(((g_w[cur].x0 + g_w[cur].x1) / 2 - g_textW / 2.0f) / (g_textH / 2.0f), 0.0f);
-    g_partWord = cur;
     static bool beatHeld;   // a strong beat sends a few up
     if (g_pulse > 0.5f && !beatHeld) {
         beatHeld = true;
@@ -3158,7 +3537,7 @@ static void particles_update(float dt, double now, bool lineShown, bool newLine)
 
 static void particles_draw(const Basis *b)
 {
-    if (!S.particles || !g_nparts) return;
+    if (!g_nparts) return;
     const float *pal = pal_now();
     float H = b->hh / g_rowsK;   // particles keep the size of one row
     glUniform2f_(u_uvoff, 0.0f, (float)PART_ROW / TEX_ROWS);
@@ -3166,6 +3545,8 @@ static void particles_draw(const Basis *b)
     glUniform2f_(u_texel, 1.0f / (PART_CELLS * PART_CELL), 1.0f / PART_CELL);
     glUniform2f_(u_expand, 1.0f, 1.0f);
     glUniform1i_(u_style, 0);
+    glUniform1i_(u_fx, 0);
+    glUniform1f_(u_wave, 0.0f);
     for (int i = 0; i < g_nparts; i++) {
         const Part *q = &g_parts[i];
         float k = q->age / q->life, a = clamp01(q->age / 0.15f) * clamp01((1 - k) / 0.4f);
@@ -3173,15 +3554,15 @@ static void particles_draw(const Basis *b)
         for (int j = 0; j < 3; j++) {
             r[j] = b->r[j] * ca + b->u[j] * sa;
             u[j] = b->u[j] * ca - b->r[j] * sa;
-            c[j] = b->c[j] + b->r[j] * q->x * H + b->u[j] * (b->hh + q->y * H);
         }
         float sz = q->size * H;
-        if (q->glyph == PG_SPARK) sz *= 0.35f + 0.65f * fabsf(sinf(q->age * 7.0f + q->hue * 6.28f));
-        put3(u_c, c, 1);
-        put3(u_r, r, sz);
-        put3(u_u, u, sz);
+        if (q->glyph == PG_SPARK && q->kind != 1) sz *= 0.35f + 0.65f * fabsf(sinf(q->age * 7.0f + q->hue * 6.28f));
         glUniform2f_(u_sub, q->glyph / (float)PART_CELLS, (q->glyph + 1) / (float)PART_CELLS);
-        switch (q->glyph) {
+        if (q->kind == 3) {   // firework spark: its rocket's colour
+            float rgb[3];
+            hue3(q->hue, rgb);
+            glUniform3f_(u_colA, rgb[0], rgb[1], rgb[2]);
+        } else switch (q->glyph) {
         case PG_NOTE: case PG_NOTE2: case PG_HEART: glUniform3f_(u_colA, pal[3], pal[4], pal[5]); break;
         case PG_CONFETTI: {   // its own rainbow colour
             float h6 = q->hue * 6, f = h6 - floorf(h6), rgb[3];
@@ -3196,8 +3577,17 @@ static void particles_draw(const Basis *b)
         default: glUniform3f_(u_colA, 0.6f + pal[0] * 0.4f, 0.6f + pal[1] * 0.4f, 0.6f + pal[2] * 0.4f);
         }
         glUniform1f_(u_glow, q->glyph == PG_STAR || q->glyph == PG_STAR2 || q->glyph == PG_SPARK ? 0.5f : 0.0f);
-        glUniform1f_(u_alpha, g_alpha * a * 0.9f);
-        quad();
+        int trail = q->kind == 2 ? 7 : 0;   // shooting star: fading copies behind it
+        for (int t = 0; t <= trail; t++) {
+            float back = t * 0.04f, f = 1 - t / (trail + 1.0f);
+            for (int j = 0; j < 3; j++)
+                c[j] = b->c[j] + b->r[j] * (q->x - q->vx * back) * H + b->u[j] * (b->hh + (q->y - q->vy * back) * H);
+            put3(u_c, c, 1);
+            put3(u_r, r, sz * f);
+            put3(u_u, u, sz * f);
+            glUniform1f_(u_alpha, g_alpha * a * 0.9f * f);
+            quad();
+        }
     }
     text_uniforms();
 }
@@ -3212,6 +3602,110 @@ static bool prev_visible(void)
 {
     return S.mode == MODE_WORLD && S.worldFollow == FOLLOW_WORLD && g_prevOk && g_prevW &&
         g_lastMs - g_prevStart < S.worldOld + PREV_FADE_MS;
+}
+
+// Exit: the old line still leaving (not in "Stays in the world", which keeps it at its spot).
+static bool exit_visible(void)
+{
+    return g_exitKind && g_exW && g_exH && g_lastMs - g_exStart < EXIT_MS &&
+        !(S.mode == MODE_WORLD && S.worldFollow == FOLLOW_WORLD);
+}
+
+// Size of what is drawn: the line, or the old line while only that one is still leaving.
+static float line_rows(void) { return g_textW ? g_rowsK : g_exRowsK; }
+static float line_aspect(void) { return g_textW ? (float)g_textW / g_textH : (float)g_exW / g_exH; }
+
+// Basis moved by (dx, dy) basis units, turned by ang (rad) and scaled by sc.
+static void basis_move(Basis *b, float dx, float dy, float ang, float sc)
+{
+    float ca = cosf(ang), sa = sinf(ang);
+    for (int a = 0; a < 3; a++) {
+        float r = b->r[a], u = b->u[a];
+        b->c[a] += r * dx + u * dy;
+        b->r[a] = r * ca + u * sa;
+        b->u[a] = u * ca - r * sa;
+    }
+    b->hw *= sc;
+    b->hh *= sc;
+}
+
+// Motion: the whole block moves while it shows. H = half a row's height.
+static void motion_apply(Basis *b, float H)
+{
+    float t = (float)fmod((g_lastMs - g_startMs) / 1000.0, 3600.0), m = S.motionAmt / 100.0f;
+    float dx = 0, dy = 0, ang = 0, sc = 1;
+    switch (S.motion) {
+    case 1: dy = sinf(t * 1.6f) * 0.25f * H * m; break;                  // float
+    case 2: ang = sinf(t * 1.1f) * 0.05f * m; break;                      // sway
+    case 3: sc = 1 + 0.045f * m * sinf(t * 2.3f); break;                  // breathe
+    case 5: dy = fabsf(sinf(t * 3.2f)) * 0.3f * H * m; break;             // bounce
+    case 6: {                                                             // shake, stronger on a beat
+        unsigned f = (unsigned)(t * 24);
+        float k = 0.06f * H * m * (0.3f + 2.0f * g_pulse);
+        dx = (hash01(f) * 2 - 1) * k;
+        dy = (hash01(f + 7919u) * 2 - 1) * k;
+        break; }
+    }
+    basis_move(b, dx, dy, ang, sc);
+}
+
+// Entrance of the line (not Letter by letter, which the shader does): moves e, returns the alpha.
+static float enter_apply(Basis *e, float H, float tin, int kind)
+{
+    float k = clamp01(tin / ENTER_MS), s = ease_out(k);
+    switch (kind) {
+    case 1: basis_move(e, 0, -(1 - s) * 1.2f * H, 0, 1); return k;                  // fade up
+    case 2: {                                                                        // pop: overshoot, settle
+        float p = k < 0.6f ? ease_out(k / 0.6f) * 1.12f : 1.12f - 0.12f * ease_out((k - 0.6f) / 0.4f);
+        basis_move(e, 0, 0, 0, fmaxf(p, 0.01f));
+        return clamp01(k * 4); }
+    case 3: basis_move(e, 0, 0, 0, 1 + (1 - s) * 1.6f); return k;                   // zoom in
+    case 4: {                                                                        // drop, small bounce
+        float f = k / 0.7f, up = k < 0.7f ? 1 - f * f : 0.15f * sinf((k - 0.7f) / 0.3f * 3.14159f);
+        basis_move(e, 0, up * 2.5f * H, 0, 1);
+        return clamp01(k * 5); }
+    case 5: basis_move(e, 0, 0, (1 - s) * 1.4f, 0.25f + 0.75f * s); return k;      // swirl
+    case 6: basis_move(e, -(1 - s) * e->hw * 0.8f, 0, 0, 1); return k;             // slide in
+    }
+    return 1;
+}
+
+// Exit: the old line (texture rows PREV_ROW) leaving where the line is. rowsK = rows of b.
+static void draw_exit(const Basis *b, float rowsK)
+{
+    float k = clamp01((float)(g_lastMs - g_exStart) / EXIT_MS), s = ease_out(k), H = b->hh / rowsK, a = 1 - k;
+    Basis e = *b;
+    if (g_screenDraw) e.c[0] += g_exScrX - g_scrX;   // On the screen, Side: the old line leaves from its own side
+    e.hh = H * g_exRowsK;
+    e.hw = e.hh * g_exW / g_exH;
+    int fx = 0;
+    switch (g_exitKind) {
+    case 2: basis_move(&e, 0, s * 1.6f * H, 0, 1); break;            // float away
+    case 3: basis_move(&e, 0, -k * k * 3.0f * H, 0, 1); break;        // fall away
+    case 4: basis_move(&e, 0, 0, 0, 1 - 0.85f * s); break;            // shrink
+    case 5: basis_move(&e, 0, 0, 0, 1 + 0.7f * s); break;             // grow and fade
+    case EXIT_BACKSPACE: fx = 2; a = 1; break;
+    case EXIT_DISSOLVE: fx = 3; a = 1 - k * k; break;
+    }
+    const float *pal = g_exPal;
+    put3(u_c, e.c, 1);
+    put3(u_r, e.r, e.hw);
+    put3(u_u, e.u, e.hh);
+    glUniform2f_(u_uvoff, 0.0f, (float)PREV_ROW / TEX_ROWS);
+    glUniform2f_(u_uvmax, (float)g_exW / TEX_W, (float)g_exH / TEX_ROWS);
+    glUniform2f_(u_texel, 1.0f / g_exW, 1.0f / g_exH);
+    glUniform1f_(u_aspect, (float)g_exW / g_exH);
+    glUniform1i_(u_style, S.style < WORD_FIRST ? S.style : 0);
+    glUniform3f_(u_colA, pal[0], pal[1], pal[2]);
+    glUniform1f_(u_progress, 1.0f);   // fully sung, fully in
+    glUniform1f_(u_since, 1e6f);
+    glUniform1i_(u_fx, fx);
+    glUniform1f_(u_fxk, k);
+    glUniform1f_(u_alpha, a);
+    quad();
+    glUniform1f_(u_progress, g_progress);
+    glUniform1f_(u_since, g_since);
+    text_uniforms();
 }
 
 static void draw_prev(const Basis *b, float alpha)
@@ -3238,13 +3732,14 @@ static void draw_prev(const Basis *b, float alpha)
 static void draw_text(const Basis *b)
 {
     bool toast = g_shownIdx == -2, next = S.nextLine && g_nextW > 0 && !toast;
-    Basis pb;
+    float rowsK = line_rows();
+    Basis pb = *b;
     if (g_pulse > 0.01f && !toast) {   // Pulse with the music: the whole block grows a little on a beat
-        pb = *b;
         pb.hw *= 1 + 0.14f * g_pulse;
         pb.hh *= 1 + 0.14f * g_pulse;
-        b = &pb;
     }
+    if (S.motion && !toast) motion_apply(&pb, pb.hh / rowsK);
+    b = &pb;
     float nh = b->hh * NEXT_SCALE, nw = next ? nh * g_nextW / g_nextH : 0, nwMax = fmaxf(b->hw, b->hh * 8);
     if (nw > nwMax) { nh *= nwMax / nw; nw = nwMax; }
     float ny = -(b->hh + nh) * 0.92f;   // centre of the next line
@@ -3262,15 +3757,30 @@ static void draw_text(const Basis *b)
         quad();
         text_uniforms();
     }
-    if (g_shownIdx == -4 && g_nw > 0) break_dots(b);
+    if (!toast && exit_visible()) draw_exit(b, rowsK);
+    Basis eb = *b;   // the line itself, with its Entrance
+    float keepA = g_alpha;
+    if (!toast && g_textW && S.enterFx) {
+        float tin = g_shownIdx == -3 ? g_since : (float)(g_lastMs - g_fadeStart);   // the preview loops every 4 s
+        int kind = S.enterFx == ENTER_COUNT - 1 ? g_enterPick : S.enterFx;
+        if (kind == ENTER_LETTERS) {
+            glUniform1i_(u_fx, 1);
+            glUniform1f_(u_fxk, clamp01(tin / 900.0f));
+        } else g_alpha *= enter_apply(&eb, b->hh / rowsK, tin, kind);
+        glUniform1f_(u_alpha, g_alpha);
+    }
+    if (g_shownIdx == -4 && g_nw > 0) break_dots(&eb);
     else if (S.style >= WORD_FIRST && g_nw > 0 && !toast)
-        draw_words(b, ny / b->hh, next ? nw / b->hh : 0, nh / b->hh);
+        draw_words(&eb, ny / b->hh, next ? nw / b->hh : 0, nh / b->hh);
     else {
-        put3(u_c, b->c, 1);
-        put3(u_r, b->r, b->hw);
-        put3(u_u, b->u, b->hh);
+        put3(u_c, eb.c, 1);
+        put3(u_r, eb.r, eb.hw);
+        put3(u_u, eb.u, eb.hh);
         quad();
     }
+    g_alpha = keepA;
+    glUniform1i_(u_fx, 0);
+    glUniform1f_(u_alpha, g_alpha);
     if (next) {
         const float *pal = pal_now();
         float c[3];
@@ -3396,7 +3906,7 @@ static void world_draw(void)
     if (S.worldFollow == FOLLOW_WORLD && g_haveCamW) { world_anchored(cam, s); return; }
     static bool noCam;
     if (S.worldFollow == FOLLOW_WORLD && !noCam) { noCam = true; sl_log("world anchor: no camera position from the sky, gliding instead"); }
-    if (!g_textW) return;
+    if (!g_textW && !exit_visible()) return;
     float d = (float)S.worldDistance, h = S.worldHeight / 10.0f;
     // Which way is screen-right in sky space: orient() flips r to point right on screen.
     float pa[3] = { g_ancX * d, h, g_ancZ * d }, ra[3] = { -g_ancZ, 0, g_ancX }, ua[3] = { 0, 1, 0 };
@@ -3423,7 +3933,7 @@ static void world_draw(void)
     float p[3] = { dx * d, h, dz * d };                      // camera-relative, blocks
     float r[3] = { -dz, 0, dx }, u[3] = { 0, 1, 0 };          // faces the player
     if (!orient(p, r, u)) return;
-    float hh = 0.35f * S.worldSize / 100.0f * g_rowsK, hw = hh * (float)g_textW / (float)g_textH;
+    float hh = 0.35f * S.worldSize / 100.0f * line_rows(), hw = hh * line_aspect();
     if (hw > d * 1.2f) { hh *= d * 1.2f / hw; hw = d * 1.2f; }
 
     GlState st;
@@ -3441,9 +3951,49 @@ static void world_draw(void)
     state_restore(&st);
 }
 
+static void sky_text(void);
+
+// Aurora Shaders' opengl32.dll is loaded from the game folder instead of System32.
+static bool aurora_in(void)
+{
+#ifdef _WIN32
+    static int known = -1;
+    if (known < 0) {
+        wchar_t mod[MAX_PATH], sys[MAX_PATH];
+        HMODULE gl = GetModuleHandleW(L"opengl32.dll");
+        UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        known = gl && n && GetModuleFileNameW(gl, mod, MAX_PATH) && _wcsnicmp(mod, sys, n) != 0;
+        sl_log("Aurora Shaders %s", known ? "found" : "not found");
+    }
+    return known > 0;
+#else
+    return false;   // shortcut: SkyLyrics on Linux refuses to run next to Aurora
+#endif
+}
+
+// Text near you (Around you) always goes over the far clouds; the sky text follows the setting.
+static bool text_over_clouds(void)
+{
+    return S.mode == MODE_WORLD || S.clouds == 2 || (S.clouds == 0 && aurora_in());
+}
+
 static void sky_after_draw(void)
 {
     g_skyFrame = g_frame;
+    // Clouds were drawn after the sky last frame: wait for them, then draw on top.
+    if (g_ready && text_over_clouds() && g_frame - g_cloudFrame <= 1) { g_skyPending = true; return; }
+    sky_text();
+}
+
+static void cloud_after_draw(void)
+{
+    if (g_skyFrame != g_frame) return;   // clouds before the sky: keep drawing at the sky
+    g_cloudFrame = g_frame;
+    if (g_skyPending) { g_skyPending = false; sky_text(); }
+}
+
+static void sky_text(void)
+{
     static bool logged;
     if (!logged && g_ready) {
         logged = true;
@@ -3454,7 +4004,7 @@ static void sky_after_draw(void)
             glIsEnabled_(GL_DEPTH_TEST), fn, fb, g_haveMvp ? "captured" : "missing");
     }
     if (!g_ready || !g_haveMvp || (S.mode != MODE_SKY && S.mode != MODE_WORLD) ||
-        ((g_alpha <= 0 || !g_textW) && !prev_visible()) || g_toastUntil > g_lastMs) return;
+        ((g_alpha <= 0 || !g_textW) && !prev_visible() && !exit_visible()) || g_toastUntil > g_lastMs) return;
     if (S.mode == MODE_WORLD) { world_draw(); return; }
 
     float elev = (float)S.skyElevation * 3.14159265f / 180.0f;
@@ -3466,7 +4016,7 @@ static void sky_after_draw(void)
     float u[3] = { r[1] * c[2] - r[2] * c[1], r[2] * c[0] - r[0] * c[2], r[0] * c[1] - r[1] * c[0] };
     if (!orient(c, r, u)) return;
 
-    float hh = 0.055f * S.skySize / 100.0f * g_rowsK, hw = hh * (float)g_textW / (float)g_textH;
+    float hh = 0.055f * S.skySize / 100.0f * line_rows(), hw = hh * line_aspect();
     if (hw > 0.9f) { hh *= 0.9f / hw; hw = 0.9f; }
     GLint depthFunc = 0;
     glGetIntegerv_(GL_DEPTH_FUNC, &depthFunc);
@@ -3485,7 +4035,7 @@ static void sky_after_draw(void)
 
 // A panel texture (menu / widget) in rect (NDC x0, y0, x1, y1); bars = equaliser rect in panel
 // space (0 = none), level = how much the bars move.
-typedef struct { GLuint tex; float rect[4]; float alpha; float bars[4]; float level; float uv[2]; float prog[4]; float progVal; } Overlay;   // uv = used part of tex
+typedef struct { GLuint tex; float rect[4]; float alpha; float bars[4]; float level; float uv[2]; float prog[4]; float progVal; float barC[3]; float spin[4]; float spinA; } Overlay;   // uv = used part of tex
 
 // At framebuffer 0: the text on a screen basis (b), or a panel (ov).
 // clip = optional scissor box in pixels (x, y from the bottom, w, h), for the menu preview.
@@ -3515,6 +4065,9 @@ static void draw_screen(int sw, int sh, const Basis *b, const Overlay *ov, const
         glUniform2f_(u_uvmax, ov->uv[0], ov->uv[1]);
         glUniform4f_(u_prect, ov->prog[0], ov->prog[1], ov->prog[2], ov->prog[3]);
         glUniform1f_(u_pval, ov->progVal);
+        glUniform3f_(u_colA, ov->barC[0], ov->barC[1], ov->barC[2]);
+        glUniform4f_(u_spin, ov->spin[0], ov->spin[1], ov->spin[2], ov->spin[3]);
+        glUniform1f_(u_spina, ov->spinA);
         quad();
     } else draw_text(b);
     glScissor_(box[0], box[1], box[2], box[3]);
@@ -3640,7 +4193,10 @@ static void frame(SDL_Window *win)
     if (!toasting) {
         unsigned serial = 0;
         float progress = 0, since = 0, dur = 0;
-        int idx = S.mode == MODE_OFF ? -1 : np_current(S.offsetMs + g_songOff, &serial, &progress, &since, &dur);
+        int idx = S.mode == MODE_OFF ? -1 : np_current(S.offsetMs + g_songOff, S.pauseShow, &serial, &progress, &since, &dur);
+        int playing = 0;
+        if (idx >= 0 && S.pauseShow) np_info_serial(&playing);
+        g_paused = idx >= 0 && S.pauseShow && !playing;
         if (S.mode != MODE_OFF && (S.breaks || S.titleCard)) {
             int intro;
             float bs, br = np_break(S.offsetMs + g_songOff, &intro, &bs);
@@ -3666,7 +4222,18 @@ static void frame(SDL_Window *win)
                 memcpy(g_prevAnc, g_anc, sizeof g_anc);
                 g_prevStart = now;
                 g_prevOk = true;
+            } else if (S.exitFx && g_textW && (g_shownIdx >= 0 || g_shownIdx == -5) &&
+                       !(S.mode == MODE_WORLD && S.worldFollow == FOLLOW_WORLD)) {
+                upload_at(g_tex, PREV_ROW, g_textW, g_textH, GL_RG, g_mask);   // Exit: the old line leaves from there
+                g_exW = g_textW; g_exH = g_textH; g_exRowsK = g_rowsK;
+                g_exStart = now;
+                memcpy(g_exPal, pal_now(), sizeof g_exPal);   // before g_lineHue steps below
+                g_exitKind = S.exitFx == EXIT_COUNT - 1 ? 1 + (int)(rnd01() * (EXIT_COUNT - 2.001f)) : S.exitFx;
             }
+            g_enterPick = 1 + (int)(rnd01() * (ENTER_COUNT - 2.001f));
+            g_lineHue = fmodf(g_lineHue + 0.618034f, 1.0f);
+            g_exScrX = g_scrX;   // where the old line was on the screen (its Exit stays there)
+            if (idx >= 0) g_scrTurn++;   // golden ratio: next colour far from the last
             newLine = idx >= 0 || idx <= -3;
             wchar_t text[512];
             if (idx == -3) wcscpy(text, TR(L"SkyLyrics ♪ a sample line of lyrics", L"SkyLyrics ♪ przykładowa linijka tekstu"));
@@ -3717,7 +4284,13 @@ static void frame(SDL_Window *win)
         if (idx == -3) g_fadeStart = now - 1000;   // preview never fades in again
     }
     g_alpha = g_textW ? (float)fmin(1.0, (now - g_fadeStart) / 250.0) : 0.0f;
-    particles_update((float)fmin(dt, 0.1), now, !toasting && g_textW && (g_shownIdx >= 0 || g_shownIdx == -3), newLine);
+    {   // When the music pauses: Keep it, dimmed (eased, so pause / play does not jump)
+        static float dim = 1;
+        float want = g_paused && S.pauseShow == 2 ? 0.4f : 1.0f;
+        dim += (want - dim) * (float)fmin(1.0, dt * 6);
+        g_alpha *= dim;
+    }
+    particles_update((float)fmin(dt, 0.1), now, !toasting && !g_paused && g_textW && (g_shownIdx >= 0 || g_shownIdx == -3), newLine);
 
     if (g_haveMvp) {   // follow the camera's heading slowly, so the text drifts into view
         float fx = g_mvp[3], fz = g_mvp[11], l = sqrtf(fx * fx + fz * fz);
@@ -3752,17 +4325,25 @@ static void frame(SDL_Window *win)
     // in their own look (the look settings are swapped in for this one draw).
     bool inWorld = g_frame - g_skyFrame < 60 && g_haveMvp;
     bool lobby = !toasting && !inWorld && S.lobby && S.mode != MODE_OFF;
-    if (g_alpha > 0 && g_textW && (toasting || lobby || (inWorld && S.mode == MODE_SCREEN))) {
+    if (((g_alpha > 0 && g_textW) || exit_visible()) && (toasting || lobby || (inWorld && S.mode == MODE_SCREEN))) {
         const int *lk = LOBBY[S.lobbyLook];
         bool own = lobby && lk[0] >= 0;
         int keep[4] = { S.style, S.nextLine, S.background, S.bgOpacity };
         if (own) { S.style = lk[0]; S.nextLine = lk[1]; S.background = lk[2]; S.bgOpacity = lk[3]; }
         float size = own ? lk[5] : S.screenSize, y = own ? lk[4] : S.screenY;
-        float hpx = 0.05f * sh * size / 100.0f * g_rowsK, wpx = hpx * g_textW / g_textH;
+        float hpx = 0.05f * sh * size / 100.0f * line_rows(), wpx = hpx * line_aspect();
         if (wpx > sw * 0.85f) { hpx *= sw * 0.85f / wpx; wpx = sw * 0.85f; }
-        float cy = 1.0f - 2.0f * y / 100.0f;
-        Basis b = { { 0, cy, 0 }, { 2.0f / sw, 0, 0 }, { 0, 2.0f / sh, 0 }, wpx / 2, hpx / 2 };
+        float cy = 1.0f - 2.0f * y / 100.0f, cx = 0;
+        int side = toasting || own ? 0 : S.screenSide == 1 ? (g_scrTurn & 1 ? -1 : 1) : S.screenSide == 2 ? -1 : S.screenSide == 3 ? 1 : 0;
+        if (side) {   // the line's edge 6 % from the screen edge, never past the middle
+            float x = fminf(sw * 0.06f + wpx / 2, sw / 2.0f);
+            cx = side * (1.0f - 2.0f * x / sw);
+        }
+        g_scrX = cx;
+        Basis b = { { cx, cy, 0 }, { 2.0f / sw, 0, 0 }, { 0, 2.0f / sh, 0 }, wpx / 2, hpx / 2 };
+        g_screenDraw = true;
         draw_screen(sw, sh, &b, NULL, NULL);
+        g_screenDraw = false;
         if (own) { S.style = keep[0]; S.nextLine = keep[1]; S.background = keep[2]; S.bgOpacity = keep[3]; }
     }
     {   // colours from the album cover, when the cover changes
@@ -3788,13 +4369,18 @@ static void frame(SDL_Window *win)
         static int widStyle = -1;
         static float widScale;
         static bool widMenu;
+        static wchar_t widTitle[256];
+        static double widIn = -1e9;   // when the current song's panel came in
+        static float widSpin;
         float ws = fminf(4.0f, (float)sh / 1080.0f * S.widgetSize / 100.0f);
         g_scrW = (float)sw;
         g_scrH = (float)sh;
-        if (ser != widSerial || widCover != S.widgetCover || widStyle != S.widgetStyle || ws != widScale || widMenu != g_menuOpen) {
+        if (ser != widSerial || widCover != S.widgetCover || widStyle != S.widgetLayout * 100 + S.widgetBg * 10 + S.widgetShape || ws != widScale || widMenu != g_menuOpen) {
             wchar_t t[256], a[256], art[256];
             np_info(t, a, art, 256, &ser, &playing);
             widHas = t[0] != 0;
+            if (!widHas) widTitle[0] = 0;
+            if (widHas && wcscmp(t, widTitle)) { wcscpy(widTitle, t); widIn = g_lastMs; }
             widMenu = g_menuOpen;
             if (widHas) widget_render(t, a, art, ws);
             else if (g_menuOpen) {   // nothing playing: a sample panel, so it can still be placed
@@ -3804,25 +4390,51 @@ static void frame(SDL_Window *win)
             widScale = ws;
             widSerial = ser;
             widCover = S.widgetCover;
-            widStyle = S.widgetStyle;
+            widStyle = S.widgetLayout * 100 + S.widgetBg * 10 + S.widgetShape;
         }
-        float target = widHas && (playing || g_menuOpen) ? 1.0f : 0.0f;
+        bool brief = S.widgetShow == 1 && !g_menuOpen && g_lastMs - widIn > WSHOW_MS;
+        float target = widHas && (playing || g_menuOpen) && !brief ? 1.0f : 0.0f;
         widAlpha += (target - widAlpha) * (float)fmin(1.0, dt * 6.0);
+        if (playing) widSpin = (float)fmod(widSpin + dt * 1.2, 6.2831853);   // vinyl: about 11 turns a minute
         g_wW = 0;
         if (widAlpha > 0.01f && g_widPW) {   // drawn 1:1 on whole pixels, so it stays sharp
-            float w = (float)g_widPW, h = (float)g_widPH, m = floorf(24.0f * sh / 1080.0f);
+            int lay = S.widgetLayout;
+            float w = (float)g_widPW, h = (float)g_widPH, m = floorf(24.0f * sh / 1080.0f), uw = g_widUW;
             float x0 = (S.widgetCorner & 1) ? sw - w - m : m, y0 = (S.widgetCorner & 2) ? sh - h - m : m;
             if (S.widgetCorner == 4) { x0 = floorf((sw - w) * S.widgetX / 1000.0f); y0 = floorf((sh - h) * S.widgetY / 1000.0f); }
             g_wX0 = x0; g_wY0 = y0; g_wW = w; g_wH = h;
-            Overlay ov = { g_widTex, { x0 / sw * 2 - 1, 1 - (y0 + h) / sh * 2, (x0 + w) / sw * 2 - 1, 1 - y0 / sh * 2 }, widAlpha,
-                { (WID_W - 56.0f) / WID_W, (S.widgetStyle == WSTYLE_LINE ? 41.0f : 24.0f) / WID_H, (WID_W - 20.0f) / WID_W,
-                  (S.widgetStyle == WSTYLE_LINE ? 63.0f : 46.0f) / WID_H }, playing ? 1.0f : 0.1f, { w / UI_MAX_W, h / WID_TEX_H },
-                { 0, 0, 0, 0 }, 0 };
+            // New song: fade, slide in from the nearer side edge, or pop up from the middle.
+            float k = (float)fmin(1.0, fmax(0.0, (g_lastMs - widIn) / 500.0)), e = 1 - (1 - k) * (1 - k) * (1 - k), a = widAlpha;
+            float x1 = x0 + w, y1 = y0 + h;
+            if (S.widgetAnim == 1) a *= e;
+            if (S.widgetAnim == 2) {
+                float off = floorf((1 - fminf(e, widAlpha)) * (w + m)) * (x0 + w / 2 < sw / 2.0f ? -1 : 1);
+                x0 += off; x1 += off;
+            }
+            if (S.widgetAnim == 3 && k < 1) {
+                float q = k - 1, sc = 1 + 2.70158f * q * q * q + 1.70158f * q * q, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+                x0 = mx - w / 2 * sc; x1 = mx + w / 2 * sc; y0 = my - h / 2 * sc; y1 = my + h / 2 * sc;
+                a *= fminf(1.0f, k * 3);
+            }
+            const float *ac = g_album + 3;
+            float eq[3] = { 0.36f, 0.86f, 0.45f };
+            if (S.widgetEq == 2) { eq[0] = ac[0]; eq[1] = ac[1]; eq[2] = ac[2]; }
+            if (S.widgetEq == 3) eq[0] = eq[1] = eq[2] = 0.95f;
+            bool bars = S.widgetEq && lay != WLAY_COVER;
+            Overlay ov = { g_widTex, { x0 / sw * 2 - 1, 1 - y1 / sh * 2, x1 / sw * 2 - 1, 1 - y0 / sh * 2 }, a,
+                { (uw - 56.0f) / uw, (lay == WLAY_LINE ? 41.0f : 24.0f) / WID_H, (uw - 20.0f) / uw,
+                  (lay == WLAY_LINE ? 63.0f : 46.0f) / WID_H }, playing ? 1.0f : 0.1f, { w / UI_MAX_W, h / WID_TEX_H },
+                { 0, 0, 0, 0 }, 0, { eq[0], eq[1], eq[2] }, { 0, 0, 0, 0 }, widSpin };
+            if (!bars) ov.bars[0] = ov.bars[2] = 0;
+            if (g_widCov[2] > 0) {   // vinyl: the cover circle turns
+                ov.spin[0] = g_widCov[0] / uw; ov.spin[1] = g_widCov[1] / WID_H; ov.spin[2] = g_widCov[2] / uw; ov.spin[3] = g_widCov[2] / WID_H;
+            }
             float prog = S.widgetProgress ? np_song_progress() : -1;
-            if (prog >= 0) {   // thin line under the text
-                float py = S.widgetStyle == WSTYLE_LINE ? 80.0f : 92.0f, px1 = S.widgetStyle == WSTYLE_LINE ? WID_W - 66.0f : WID_W - 22.0f;
+            if (prog >= 0) {   // thin line under the text (under the cover in Cover only)
+                float py = lay == WLAY_LINE ? 80.0f : lay == WLAY_COVER ? 96.0f : 92.0f;
+                float px0 = lay == WLAY_COVER ? 16.0f : g_widTX, px1 = lay == WLAY_LINE ? uw - 66.0f : lay == WLAY_COVER ? 88.0f : uw - 22.0f;
                 float t = fmaxf(1.0f / h, 3.0f / WID_H);   // at least one pixel
-                ov.prog[0] = g_widTX / WID_W; ov.prog[2] = px1 / WID_W;
+                ov.prog[0] = px0 / uw; ov.prog[2] = px1 / uw;
                 ov.prog[1] = py / WID_H; ov.prog[3] = py / WID_H + t;
                 ov.progVal = prog;
             }
@@ -3910,6 +4522,7 @@ bool SDL_GL_SwapWindow(SDL_Window *window)
         np_start(S.updates, SL_VERSION);
     }
     frame(window);
+    g_skyPending = false;   // no cloud draw came this frame
     g_frame++;
     return r_SwapWindow(window);
 }

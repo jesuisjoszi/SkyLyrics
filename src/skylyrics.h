@@ -16,8 +16,9 @@ void np_start(int updateMode, const char *version);
 int np_update(wchar_t *ver, int cap);
 // Index of the lyric line to show now, or -1 (nothing / paused / no lyrics).
 // *serial changes whenever the lyric set changes. *progress = 0..1 through the line (until
-// the next one), *sinceMs = time since the line started.
-int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, float *durMs);
+// the next one), *sinceMs = time since the line started. keepPaused: a paused song keeps its
+// line, frozen where it stopped (else -1 while paused).
+int np_current(int offsetMs, int keepPaused, unsigned *serial, float *progress, float *sinceMs, float *durMs);
 // Instrumental break of 6 s or more (blank line, or the intro): 0..1 through it, -1 = none.
 float np_break(int offsetMs, int *intro, float *sinceMs);
 // Word start times (ms after the line start) when the lyrics have them; returns the count (0 = none).

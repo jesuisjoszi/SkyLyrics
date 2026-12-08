@@ -1,4 +1,4 @@
-// Self-check of np_break: intro, blank-line break, short gap, sung line.
+// Self-check of np_break (intro, blank-line break, short gap, sung line) and the paused line.
 // Build: tools/zig/zig.exe cc -target x86_64-windows-gnu -I src tools/break_test.c -lole32 -luser32
 #include "../src/nowplaying.c"
 #include <assert.h>
@@ -25,6 +25,9 @@ int main(void)
     r = np_break(0, &intro, &since); assert(r > 0.09f && r < 0.11f && !intro);
     g_playing = 0;
     r = np_break(0, &intro, &since); assert(r < 0);   // paused: nothing
+    unsigned ser; float pr, dur;                      // paused at 31 s: blank line 3 kept only when asked
+    assert(np_current(0, 0, &ser, &pr, &since, &dur) == -1);
+    assert(np_current(0, 1, &ser, &pr, &since, &dur) == 3 && since > 999 && since < 1001);
     puts("break tests ok");
     return 0;
 }

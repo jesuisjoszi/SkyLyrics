@@ -157,7 +157,7 @@ typedef struct _cairo_font_options cairo_font_options_t;
 typedef struct { double x_bearing, y_bearing, width, height, x_advance, y_advance; } cairo_text_extents_t;
 typedef struct { double ascent, descent, height, max_x_advance, max_y_advance; } cairo_font_extents_t;
 enum { CAIRO_FORMAT_ARGB32 = 0, CAIRO_OPERATOR_SOURCE = 1, CAIRO_OPERATOR_OVER = 2, CAIRO_ANTIALIAS_NONE = 1, CAIRO_ANTIALIAS_GRAY = 2,
-       CAIRO_FONT_SLANT_NORMAL = 0, CAIRO_FONT_WEIGHT_NORMAL = 0, CAIRO_FONT_WEIGHT_BOLD = 1 };
+       CAIRO_FONT_SLANT_NORMAL = 0, CAIRO_FONT_SLANT_ITALIC = 1, CAIRO_FONT_WEIGHT_NORMAL = 0, CAIRO_FONT_WEIGHT_BOLD = 1 };
 
 #define CAIRO_FUNCS(X) \
     X(cairo_surface_t *, cairo_image_surface_create_for_data, (unsigned char *, int, int, int, int)) \
@@ -208,7 +208,7 @@ struct sl_gdi {
     int w, h;
     unsigned char *bits;
     // font
-    int px, bold, icons, sharp;   // sharp: no smoothing (NONANTIALIASED_QUALITY)
+    int px, bold, icons, sharp, italic;   // sharp: no smoothing (NONANTIALIASED_QUALITY)
     unsigned serial;   // a new font may reuse a deleted one's address
     char family[64];
     // brush
@@ -261,7 +261,7 @@ int sl_add_font(const wchar_t *path)
     return add(NULL, (const unsigned char *)p) ? 1 : 0;
 }
 
-HFONT sl_font(int px, int weight, const wchar_t *face, int quality)
+HFONT sl_font(int px, int weight, const wchar_t *face, int quality, int italic)
 {
     struct sl_gdi *f = gdi_new(G_FONT);
     if (!f) return NULL;
@@ -270,6 +270,7 @@ HFONT sl_font(int px, int weight, const wchar_t *face, int quality)
     f->px = px;
     f->sharp = quality == NONANTIALIASED_QUALITY;
     f->bold = weight >= FW_SEMIBOLD;
+    f->italic = italic != 0;
     char name[64];
     sl_utf8(face, -1, name, sizeof name);
     f->icons = !strncmp(name, "Segoe MDL2", 10);
@@ -374,7 +375,7 @@ static bool apply_font(HDC dc)
 {
     if (!dc->cr || !dc->font) return false;
     if (dc->applied != dc->font->serial) {
-        p_cairo_select_font_face(dc->cr, dc->font->family, CAIRO_FONT_SLANT_NORMAL,
+        p_cairo_select_font_face(dc->cr, dc->font->family, dc->font->italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
                                  dc->font->bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
         p_cairo_set_font_size(dc->cr, dc->font->px);
         cairo_font_options_t *o = p_cairo_font_options_create();

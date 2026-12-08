@@ -116,8 +116,10 @@ BOOL GetTextExtentPoint32W(HDC dc, const wchar_t *text, int n, SIZE *out);
 #define NONANTIALIASED_QUALITY 3
 #define ANTIALIASED_QUALITY 4
 #define CLEARTYPE_NATURAL_QUALITY 6
-HFONT sl_font(int px, int weight, const wchar_t *face, int quality);
-#define CreateFontW(h, w, esc, ori, weight, it, ul, so, cs, op, cp, q, pf, face) sl_font((h) < 0 ? -(h) : (h), (weight), (face), (q))
+HFONT sl_font(int px, int weight, const wchar_t *face, int quality, int italic);
+#define CreateFontW(h, w, esc, ori, weight, it, ul, so, cs, op, cp, q, pf, face) sl_font((h) < 0 ? -(h) : (h), (weight), (face), (q), (it))
+// shortcut: Letter spacing is Windows only; Cairo would need per-glyph drawing in DrawTextW / extents.
+#define SetTextCharacterExtra(dc, n) ((void)(dc), (void)(n), 0)
 // Font files used by this process only (fontconfig app fonts); returns 1 when added.
 #define FR_PRIVATE 0x10
 int sl_add_font(const wchar_t *path);

@@ -369,6 +369,7 @@ static void *reader(void *arg)
         }
         EnterCriticalSection(&g_cs);
         g_playing = 0;
+        g_cur.n = 0; g_serial++;   // "Keep it" must not hold a line of a helper that is gone
         LeaveCriticalSection(&g_cs);
         if (now_ms() - started > 60000) fails = 0;
         if (++fails >= 5) { sl_log("helper keeps failing, lyrics off until restart"); return 0; }
@@ -441,7 +442,7 @@ float np_break(int offsetMs, int *intro, float *sinceMs)
     return r;
 }
 
-int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, float *durMs)
+int np_current(int offsetMs, int keepPaused, unsigned *serial, float *progress, float *sinceMs, float *durMs)
 {
     *progress = 0;
     *sinceMs = 0;
@@ -451,9 +452,9 @@ int np_current(int offsetMs, unsigned *serial, float *progress, float *sinceMs, 
     EnterCriticalSection(&g_cs);
     *serial = g_serial;
     double pos = 0;
-    if (g_cur.n && g_playing) {
+    if (g_cur.n && (g_playing || keepPaused)) {
         // 300 ms preroll: a line reads better slightly before it is sung.
-        pos = (double)g_pos + (now_ms() - g_posAt) + offsetMs + 300;
+        pos = (double)g_pos + (g_playing ? now_ms() - g_posAt : 0) + offsetMs + 300;
         idx = line_at(pos);
         // Long outro after the last line: stop showing it.
         if (idx == g_cur.n - 1 && pos - g_cur.l[idx].ms > 10000) idx = -1;

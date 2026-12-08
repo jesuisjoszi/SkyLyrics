@@ -5,6 +5,8 @@ or as a line on screen. Synced line by line and word by word, with 27 styles, 12
 5 of your own presets, 17 colour sets (from the album cover, rainbow or any colour you pick), fonts,
 particles, a beat pulse and a now-playing panel.
 
+[![SkyLyrics preview: lyrics in the sky while rowing at night (click to play)](docs/preview.jpg)](docs/preview.mp4)
+
 ![SkyLyrics under the aurora](docs/night.jpg)
 
 | In the sky | Around you |
@@ -149,8 +151,17 @@ colour from the colour wheel (Look > Own colour) or an exact code like #FF8800 (
 
 **Fonts** (Look > Font): Segoe UI, Bahnschrift, Georgia, Trebuchet MS, Arial, Impact, Segoe Print,
 Segoe Script, Comic Sans MS, Consolas, Gabriola (shipped with Windows 10 / 11), Lexend and Noto Sans
-(Hytale's own fonts, read from the game folder) and Pixel (Lexend in big square pixels).
-**Weight**: Normal, Semibold, Bold, Extra bold.
+(Hytale's own fonts, read from the game folder), Pixel (Lexend in big square pixels), Ink Free,
+Lucida Handwriting, Palatino Linotype, Candara, Franklin Gothic Medium and Segoe UI Black.
+**Weight**: Normal, Semibold, Bold, Extra bold. Any font can also be *italic* and get more or less
+room between its letters.
+
+**Animation** (Look > Animation) works with every style:
+*Entrance* (Fade up, Pop, Zoom in, Drop, Swirl, Slide in, Letter by letter, Random),
+*Exit* of the old line when the next one comes (Fade, Float away, Fall away, Shrink, Grow and fade,
+Backspace, Dissolve, Random) and *Motion* while the line shows (Float, Sway, Breathe, Wave, Bounce,
+Shake, which shakes harder on the beat). **Moment effect** (Look > Extras) adds a burst: sparks from
+each word as it is sung, a burst of notes, a shooting star or a firework when a new line starts.
 
 ## Settings
 
@@ -172,6 +183,7 @@ open the menu.
 | Show lyrics | In the sky / Around you / On screen / Off | Where the lyrics show |
 | Timing (+ = earlier) | -5000 to +5000 ms | Moves the lyrics earlier or later when they do not match the song |
 | This song only | -5000 to +5000 ms | Extra timing for the song playing now, remembered and used every time it plays again (added to Timing) |
+| When the music pauses | Hide the lyrics / Keep the line / Keep it, dimmed | What the lyrics do while the song is paused |
 | In the main menu and loading | on / off | Lyrics outside a world too (off by default) |
 | Look in the menu | 5 looks | How the lyrics look in the main menu and while loading |
 | *Own lyrics* | | |
@@ -191,17 +203,33 @@ open the menu.
 | Save as my preset | 1 to 5 | Saves everything you have set now under that number |
 | *Text* | | |
 | Style | 27 styles | How the line appears and moves |
+| Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |
+| Brightness | 25 to 400 % | Text brightness in the sky and around you |
+| *Colour* | | |
 | Colours | 17 colour sets | Main and accent colour; Rainbow colours every word; Own colour uses the two rows below |
 | Own colour | 0-359° | Any colour from the colour wheel; moving it switches Colours to Own colour |
 | Colour code | #RRGGBB | An exact colour, e.g. #FF8800 (Enter to use it); also switches Colours to Own colour |
-| Font / Weight / Capitals | | Typeface, boldness, CAPITAL LETTERS |
-| Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |
-| Brightness | 25 to 400 % | Text brightness in the sky and around you |
+| Colour fill | One colour / Horizontal gradient / Vertical gradient / New colour every line | Main to accent colour across or down the line, or a new rainbow colour for each line |
+| *Letters* | | |
+| Font / Weight | | Typeface (20 fonts) and boldness |
+| Italic / Letter spacing | on / off, -10 to +40 % | Slanted letters; more or less room between them (letter spacing is Windows only for now) |
+| Capitals | on / off | CAPITAL LETTERS |
+| *Glow and outline* | | |
+| Glow | 0 to 100 % | A soft light around the letters (the Glow style always has it) |
+| Glow colour | Accent colour / Main colour / White / Dark shadow | Dark shadow makes the text easier to read on a bright sky |
+| Outline | Off / Thin / Normal / Thick | The edge around each letter |
+| Outline colour | Black / White / Accent colour / Darker main colour | Colour of that edge |
+| *Animation* | | |
+| Entrance | Style's own + 7 + Random | How a new line comes in; Random picks another one for every line |
+| Exit | None + 7 + Random | How the old line leaves when the next one comes (Stays in the world keeps its own fade) |
+| Motion | None / Float / Sway / Breathe / Wave / Bounce / Shake | How the text moves while it shows |
+| Motion strength | 10 to 200 % | How far it moves |
 | *Extras* | | |
 | Next line below | on / off | The upcoming line, smaller, under the current one |
 | Countdown in long breaks | on / off | In an instrumental part of 6 s or more, three dots fill up until the singing starts again |
 | Song title at the start | on / off | Artist and title for a few seconds before the first line |
 | Particles | Off / Notes / Stars / Notes and stars / Hearts / Sparkles / Confetti / Snow / Everything | Little things around the text: rising notes, stars or hearts, sparkles twinkling over the words, confetti shot up on each new line, falling snow |
+| Moment effect | Off / Word sparks / Note burst / Shooting star / Firework / All of them | A burst when a word is sung or a new line starts |
 | Pulse with the music | 0 to 100% | The text grows a little on each beat and strong beats send particles up. Reads only how loud your PC plays (Windows; nothing is recorded). 0 = off |
 | *Background* | | |
 | Background behind the text | on / off | A dark rounded box, easier to read on a bright sky |
@@ -213,6 +241,7 @@ open the menu.
 | --- | --- | --- |
 | Size | 25 to 300 % | Size of the text in the sky |
 | Height above the horizon | 5 to 80 degrees | How high the text hangs |
+| Clouds | Auto, Behind the clouds, In front of the clouds | Auto keeps the text in front of Aurora Shaders' volumetric clouds and behind the game's own clouds |
 
 **Around you**
 
@@ -239,6 +268,7 @@ open the menu.
 | --- | --- | --- |
 | Size | 25 to 300 % | Size of the line |
 | Position from the top | 5 to 95 % | How far down the screen it sits |
+| Side | Centre / Left and right in turn / Left / Right | Where the line sits across; in turn, every new line moves to the other side |
 
 ## Now-playing panel
 
@@ -247,11 +277,16 @@ open the menu.
 | Setting | Range | Description |
 | --- | --- | --- |
 | Show what is playing | on / off | Turns the panel on |
-| Look | Minimal (no background) / Glass / Card / One line | Panel look |
+| Layout | Title and artist / One line / Cover only | What the panel shows |
+| Background | None / Glass / Card | Behind the panel; None gives the text a soft shadow |
 | Place | Top left / Top right / Bottom left / Bottom right / Your spot | Corner, or drag the panel anywhere with the mouse while the menu is open |
 | Size | 50 to 200 % | Size of the panel |
 | Song progress | on / off | A thin line showing how far into the song you are |
 | Album cover | on / off | Shows the cover from your player |
+| Cover shape | Rounded square / Circle / Vinyl record (turns) | Vinyl record turns while music plays. Cover only + None + Vinyl record = just a spinning record |
+| Equaliser | Off / Green / Cover colour / White | The small bouncing bars |
+| When a song starts | None / Fade in / Slide in from the edge / Pop | How the panel comes in for a new song |
+| Show the panel | Always / For a moment when a song starts | Only for 8 seconds after a song starts (always while the menu is open) |
 
 ## Main menu and loading screens
 
