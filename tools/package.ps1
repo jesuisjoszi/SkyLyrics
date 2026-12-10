@@ -10,7 +10,7 @@ $ver = @(Get-Content (Join-Path $root 'build\version.txt'))[0].Trim()
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("SkyLyrics-$ver-" + [guid]::NewGuid().ToString('N').Substring(0, 6))
 New-Item -ItemType Directory (Join-Path $stage 'build') | Out-Null
 foreach ($f in 'SkyLyrics.cmd', 'setup.ps1', 'install.ps1', 'README.md') { Copy-Item (Join-Path $root $f) $stage }
-foreach ($f in 'SDL3.dll', 'skylyrics-helper.ps1', 'version.txt') { Copy-Item (Join-Path $root "build\$f") (Join-Path $stage 'build') }
+foreach ($f in 'version.dll', 'SDL3.dll', 'skylyrics-helper.ps1', 'version.txt') { Copy-Item (Join-Path $root "build\$f") (Join-Path $stage 'build') }
 New-Item -ItemType Directory (Join-Path $stage 'assets\eye') | Out-Null   # the setup's eye animation
 Copy-Item (Join-Path $root 'assets\eye\eye-*.txt') (Join-Path $stage 'assets\eye')
 $dist = Join-Path $root 'dist'

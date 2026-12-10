@@ -35,6 +35,12 @@ float np_beat(void);                               // 0..1 beat now (0 on Linux 
 
 #include <stdbool.h>
 HMODULE sl_real_module(void);                      // SDL3_real.dll / the renamed libSDL3.so (loaded on first use)
+void sl_set_real(HMODULE m);                       // the game's SDL3 module (version.dll shim hands it over)
+const char *sl_version(void);
+#ifdef _WIN32
+void sl_shim_attach(void);                         // vershim.c: DllMain, hooks GetProcAddress when we are version.dll
+void sl_shim_start(void);                          // vershim.c: first frame; moves an old SDL3.dll proxy install
+#endif
 
 // input.c: menu input taken from SDL while the menu is open (event thread -> render thread).
 enum { IN_MOVE, IN_DOWN, IN_UP, IN_WHEEL, IN_KEY, IN_CHAR };

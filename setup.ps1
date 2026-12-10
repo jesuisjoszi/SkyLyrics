@@ -51,12 +51,17 @@ function Local-Version {
 function Client-State($c) {
     $s = @{ Present = Test-Path (Join-Path $c.Dir 'HytaleClient.exe'); Text = ''; Color = 244 }
     if (-not $s.Present) { $s.Text = 'not found'; $s.Color = 240; return $s }
-    $rec = Join-Path $c.Dir '.skylyrics-install.json'; $sdl = Join-Path $c.Dir 'SDL3.dll'
+    $rec = Join-Path $c.Dir '.skylyrics-install.json'; $sdl = Join-Path $c.Dir 'SDL3.dll'; $shim = Join-Path $c.Dir 'version.dll'
     if (-not (Test-Path $rec)) { $s.Text = 'not installed'; return $s }
     $r = Get-Content $rec -Raw | ConvertFrom-Json
-    if ((Test-Path $sdl) -and (Get-FileHash $sdl -Algorithm SHA256).Hash -eq $r.InstalledHash) {
-        $v = if ($r.Version) { "v$($r.Version)" } else { '' }
-        $s.Text = ('installed') + " $v"; $s.Color = 114
+    $v = if ($r.Version) { "v$($r.Version)" } else { '' }
+    if ($r.Layout -eq 'version') {
+        if ((Test-Path $shim) -and (-not $r.InstalledHash -or (Get-FileHash $shim -Algorithm SHA256).Hash -eq $r.InstalledHash)) {
+            $s.Text = "installed $v"; $s.Color = 114
+        } else { $s.Text = 'files missing - choose Install / repair'; $s.Color = 215 }
+    } elseif ((Test-Path $sdl) -and (Get-FileHash $sdl -Algorithm SHA256).Hash -eq $r.InstalledHash) {
+        # the old way replaced the game's SDL3.dll: the launcher then says the installation is corrupted
+        $s.Text = "$v blocks Hytale updates - choose Install / repair"; $s.Color = 215
     } else {
         $s.Text = 'removed by a game update - reinstall'; $s.Color = 215
     }
@@ -71,9 +76,9 @@ function Newer([string]$a, [string]$b) {   # is version a newer than b
 $IniPath = Join-Path $env:LOCALAPPDATA 'SkyLyrics\settings.ini'
 $UpdNames = @('Off', 'Only tell me', 'Install by itself')
 function Get-AutoUpdate {
-    if (-not (Test-Path $IniPath)) { return 0 }
+    if (-not (Test-Path $IniPath)) { return 2 }   # the game's default: install by itself
     $m = Select-String -Path $IniPath -Pattern '^\s*AutoUpdate\s*=\s*(\d+)' | Select-Object -First 1
-    if ($m) { [Math]::Min(2, [int]$m.Matches[0].Groups[1].Value) } else { 0 }
+    if ($m) { [Math]::Min(2, [int]$m.Matches[0].Groups[1].Value) } else { 2 }
 }
 function Upd-Text { 'Auto update: ' + $UpdNames[(Get-AutoUpdate)] }
 function Hytale-Running { [bool](Get-Process HytaleClient -ErrorAction SilentlyContinue) }
@@ -230,7 +235,7 @@ function Intro {
 
 # ---------- menu ----------
 $Items = @(
-    @{ Key = 'install'; Text = 'Install / reinstall' },
+    @{ Key = 'install'; Text = 'Install / repair' },
     @{ Key = 'update'; Text = 'Update from GitHub' },
     @{ Key = 'autoupd'; Text = (Upd-Text) },
     @{ Key = 'uninstall'; Text = 'Uninstall' },
@@ -384,7 +389,7 @@ function Do-Action([string]$key) {
                 }
                 $pkg = Join-Path $tmp 'pkg'
                 Expand-Archive $zip $pkg
-                if (-not (Test-Path (Join-Path $pkg 'install.ps1')) -or -not (Test-Path (Join-Path $pkg 'build\SDL3.dll'))) { throw ('the download is not a SkyLyrics package') }
+                if (-not (Test-Path (Join-Path $pkg 'install.ps1')) -or -not (Test-Path (Join-Path $pkg 'build\version.dll'))) { throw ('the download is not a SkyLyrics package') }
                 Get-ChildItem $pkg -Recurse -File | Unblock-File
                 $from = $pkg
                 if (-not (Test-Path (Join-Path $root 'build.ps1'))) {   # a release folder: replace it with the new one

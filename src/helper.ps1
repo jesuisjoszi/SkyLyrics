@@ -237,35 +237,8 @@ function Send-Lyrics([string]$text, [double]$durMs) {
     Emit "E`t$($rows.Count)"
 }
 
-# ---------------------------------------------------------------- update check (opt-in)
+# ---------------------------------------------------------------- update check (on unless turned off)
 function Get-Sha([string]$path) { (Get-FileHash $path -Algorithm SHA256).Hash }
-# Exported names of a 64-bit DLL (PE export table), forwarders included. Same as install.ps1.
-function Get-Exports([string]$path) {
-    $b = [IO.File]::ReadAllBytes($path)
-    $pe = [BitConverter]::ToInt32($b, 0x3C); $opt = $pe + 24
-    $nsec = [BitConverter]::ToUInt16($b, $pe + 6); $sec = $opt + [BitConverter]::ToUInt16($b, $pe + 20)
-    $off = {
-        param([uint32]$rva)
-        for ($i = 0; $i -lt $nsec; $i++) {
-            $s = $sec + 40 * $i; $va = [BitConverter]::ToUInt32($b, $s + 12); $sz = [BitConverter]::ToUInt32($b, $s + 8)
-            if ($rva -ge $va -and $rva -lt $va + $sz) { return [int]($rva - $va + [BitConverter]::ToUInt32($b, $s + 20)) }
-        }
-        throw "Bad DLL: $path"
-    }
-    $exp = & $off ([BitConverter]::ToUInt32($b, $opt + 112))
-    $n = [BitConverter]::ToUInt32($b, $exp + 24); $names = & $off ([BitConverter]::ToUInt32($b, $exp + 32))
-    for ($i = 0; $i -lt $n; $i++) {
-        $o = & $off ([BitConverter]::ToUInt32($b, $names + 4 * $i)); $e = $o
-        while ($b[$e] -ne 0) { $e++ }
-        [Text.Encoding]::ASCII.GetString($b, $o, $e - $o)
-    }
-}
-function Test-Fits([string]$proxy, [string]$game) {
-    $have = New-Object 'Collections.Generic.HashSet[string]'
-    foreach ($x in Get-Exports $proxy) { [void]$have.Add($x) }
-    foreach ($x in Get-Exports $game) { if (-not $have.Contains($x)) { return $false } }
-    $true
-}
 # Moves a file into the update folder under a unique name (nothing is ever deleted).
 function Put-Aside([string]$path, [string]$dir) {
     if (Test-Path $path) { Move-Item $path (Join-Path $dir ("{0}.{1}" -f (Split-Path $path -Leaf), [DateTime]::Now.Ticks)) }
@@ -288,10 +261,10 @@ function Check-Update {
     if ($receipt -and $receipt.Version -eq $tag) { return }   # already installed, waits for the next start
     if ($UpdateMode -lt 2) { Emit "U`t1`t$tag"; return }
 
-    # Install by itself: checked zip -> fits this game -> swap SDL3.dll by renames (a loaded DLL can be
-    # renamed, not overwritten). The running game keeps the old one until it closes.
-    $sdl = Join-Path $client 'SDL3.dll'; $real = Join-Path $client 'SDL3_real.dll'
-    if (-not $receipt -or -not (Test-Path $real) -or (Get-Sha $sdl) -ne $receipt.InstalledHash) {
+    # Install by itself: checked zip -> swap version.dll by renames (a loaded DLL can be renamed, not
+    # overwritten). The running game keeps the old one until it closes. No game file is touched.
+    $shim = Join-Path $client 'version.dll'
+    if (-not $receipt -or $receipt.Layout -ne 'version' -or -not (Test-Path $shim)) {
         Emit "U`t1`t$tag"; return   # not our usual install: leave it to SkyLyrics.cmd
     }
     $asset = @($rel.assets | Where-Object { $_.name -like '*.zip' })[0]
@@ -303,16 +276,15 @@ function Check-Update {
     Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing -TimeoutSec 60 -UserAgent 'SkyLyrics/0.1'
     if ((Get-Sha $zip) -ne ([string]$asset.digest).Substring(7).ToUpperInvariant()) { throw 'update download is damaged (checksum)' }
     Expand-Archive $zip $pkg
-    $newSdl = Join-Path $pkg 'build\SDL3.dll'; $newHelper = Join-Path $pkg 'build\skylyrics-helper.ps1'
-    if (-not (Test-Path $newSdl) -or -not (Test-Path $newHelper) -or -not (Test-Path (Join-Path $pkg 'install.ps1'))) { throw 'update is not a SkyLyrics package' }
-    if (-not (Test-Fits $newSdl $real)) { Emit "U`t3`t$tag"; return }
-    $staged = Join-Path $client 'SDL3.new.dll'; $old = Join-Path $client 'SDL3.skylyrics-old.dll'
+    $newShim = Join-Path $pkg 'build\version.dll'; $newHelper = Join-Path $pkg 'build\skylyrics-helper.ps1'
+    if (-not (Test-Path $newShim) -or -not (Test-Path $newHelper) -or -not (Test-Path (Join-Path $pkg 'install.ps1'))) { throw 'update is not a SkyLyrics package' }
+    $staged = Join-Path $client 'version.skylyrics-new.dll'; $old = Join-Path $client 'version.skylyrics-old.dll'
     Put-Aside $staged $dir; Put-Aside $old $dir   # an older leftover is no longer loaded
-    Copy-Item $newSdl $staged
+    Copy-Item $newShim $staged
     Unblock-File $staged
-    if ((Get-Sha $staged) -ne (Get-Sha $newSdl)) { Put-Aside $staged $dir; throw 'update copy failed' }
-    Rename-Item $sdl 'SDL3.skylyrics-old.dll'
-    try { Rename-Item $staged 'SDL3.dll' } catch { Rename-Item $old 'SDL3.dll'; throw }
+    if ((Get-Sha $staged) -ne (Get-Sha $newShim)) { Put-Aside $staged $dir; throw 'update copy failed' }
+    Rename-Item $shim 'version.skylyrics-old.dll'
+    try { Rename-Item $staged 'version.dll' } catch { Rename-Item $old 'version.dll'; throw }
     $helperPath = Join-Path $client 'skylyrics-helper.ps1'   # PowerShell has read this script already
     Copy-Item $helperPath (Join-Path $work ("skylyrics-helper.old.{0}.ps1" -f [DateTime]::Now.Ticks))
     Copy-Item $newHelper $helperPath -Force
@@ -321,8 +293,8 @@ function Check-Update {
     [ordered]@{
         Owner = 'SkyLyrics'
         Version = $tag
-        InstalledHash = Get-Sha $sdl
-        RealHash = $receipt.RealHash
+        Layout = 'version'
+        InstalledHash = Get-Sha $shim
         Date = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
     } | ConvertTo-Json | Set-Content $receiptPath -Encoding utf8
     Emit "U`t2`t$tag"

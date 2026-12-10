@@ -1,9 +1,11 @@
-# Installs / removes the SkyLyrics SDL3 proxy in a Hytale client folder.
+# Installs / removes SkyLyrics in a Hytale client folder.
 #   .\install.ps1                        install into the pre-release client (default)
 #   .\install.ps1 -Client release
 #   .\install.ps1 -Uninstall [-Client ...]
 #   .\install.ps1 -GameDir 'D:\Games\Hytale\Client'   a game installed somewhere else
-# Install: game SDL3.dll -> SDL3_real.dll, build\SDL3.dll -> SDL3.dll.
+# Install: build\version.dll -> Client\version.dll. Hytale ships no version.dll, so no game file is
+# replaced and the launcher can still update the game. An older install (our SDL3.dll in place of
+# the game's, the game's own renamed SDL3_real.dll) is undone first: that one blocks game updates.
 # Nothing is deleted: replaced files go to backups\<time>\ in this project.
 # Aurora's opengl32.dll and shaderpack link are never touched.
 param(
@@ -24,6 +26,7 @@ if ($GameDir) {
 $sdl = Join-Path $clientDir 'SDL3.dll'
 $real = Join-Path $clientDir 'SDL3_real.dll'
 $receiptPath = Join-Path $clientDir '.skylyrics-install.json'
+$shim = Join-Path $clientDir 'version.dll'
 $helper = Join-Path $clientDir 'skylyrics-helper.ps1'
 $backup = Join-Path $root ("backups\{0}-{1}" -f $label, (Get-Date -Format 'yyyyMMdd-HHmmss'))
 
@@ -52,63 +55,68 @@ function Get-Exports([string]$path) {
         [Text.Encoding]::ASCII.GetString($b, $o, $e - $o)
     }
 }
-# The proxy fits a game SDL3.dll when it forwards every name that DLL exports.
-function Test-Fits([string]$proxy, [string]$game) {
-    $have = New-Object 'Collections.Generic.HashSet[string]'
-    foreach ($x in Get-Exports $proxy) { [void]$have.Add($x) }
-    foreach ($x in Get-Exports $game) { if (-not $have.Contains($x)) { return $false } }
-    $true
+# Our version.dll (or an older SkyLyrics DLL that has the marker) - never another mod's.
+function Test-Ours([string]$path) {
+    if (-not (Test-Path $path)) { return $false }
+    try { @(Get-Exports $path) -contains 'SkyLyricsShim' } catch { $false }
 }
 function Save-Aside([string]$path) {
     New-Item -ItemType Directory -Force $backup | Out-Null
-    Move-Item $path (Join-Path $backup (Split-Path $path -Leaf))
+    $to = Join-Path $backup (Split-Path $path -Leaf)
+    if (Test-Path $to) { $to += '.' + [DateTime]::Now.Ticks }   # two runs in one second
+    Move-Item $path $to
 }
 
 $receipt = if (Test-Path $receiptPath) { Get-Content $receiptPath -Raw | ConvertFrom-Json } else { $null }
-$oursInstalled = $receipt -and (Test-Path $sdl) -and ((Get-Sha $sdl) -eq $receipt.InstalledHash)
+# The old way: our proxy as SDL3.dll, the game's own as SDL3_real.dll.
+$oldProxy = (Test-Path $real) -and (Test-Path $sdl) -and (((Test-Ours $sdl)) -or ($receipt -and (Get-Sha $sdl) -eq $receipt.InstalledHash))
 
-if ($Uninstall) {
-    if ($oursInstalled) {
-        if (-not (Test-Path $real)) { throw "SDL3_real.dll is missing; verify the game files in the launcher." }
+function Restore-GameSdl {
+    if ($oldProxy) {
         Save-Aside $sdl
         Move-Item $real $sdl
-        Write-Host "Removed. Original SDL3.dll restored; proxy moved to $backup"
-    } else {
-        # A game update already put a new SDL3.dll back: only the stale copy is left over.
-        if (Test-Path $real) { Save-Aside $real }
-        Write-Host 'Proxy was not active (game files already original).'
+        Write-Host "The game's own SDL3.dll is back (an older SkyLyrics had replaced it, which blocks Hytale updates)."
+    } elseif (Test-Path $real) {
+        Save-Aside $real   # a game update already put a new SDL3.dll back: only the stale copy is left
     }
+}
+
+if ($Uninstall) {
+    Restore-GameSdl
+    if (Test-Ours $shim) { Save-Aside $shim }
+    elseif (Test-Path $shim) { Write-Host 'version.dll there belongs to another mod: left as it is.' }
     if (Test-Path $receiptPath) { Save-Aside $receiptPath }
     if (Test-Path $helper) { Save-Aside $helper }
+    Write-Host "Removed. The game files are original; our files moved to $backup"
     return
 }
 
-$built = Join-Path $root 'build\SDL3.dll'
-$canBuild = Test-Path (Join-Path $root 'build.ps1')   # source checkout; a release package has no compiler
-if (-not $oursInstalled -and (Test-Path $real)) { Save-Aside $real }  # stale copy from before a game update
-$gameSdl = if ($oursInstalled) { $real } else { $sdl }
-
-# One build serves every game whose SDL3.dll exports nothing the build lacks.
-if (-not (Test-Path $built) -or -not (Test-Fits $built $gameSdl)) {
-    if (-not $canBuild -or $GameDir) { throw "This SkyLyrics build does not fit this game version ($label). Get the newest SkyLyrics." }
-    Write-Host "Building for the $Client client first..."
+if ((Test-Path $shim) -and -not (Test-Ours $shim)) {
+    throw "Another mod already uses version.dll in $clientDir. Remove that mod first; SkyLyrics needs this name."
+}
+$built = Join-Path $root 'build\version.dll'
+if (-not (Test-Path $built)) {
+    if (-not (Test-Path (Join-Path $root 'build.ps1'))) { throw 'build\version.dll is missing: get the SkyLyrics zip again.' }
+    Write-Host 'Building SkyLyrics first...'
     & (Join-Path $root 'build.ps1') -Client $Client
-    if (-not (Test-Fits $built $gameSdl)) { throw "Build does not match the game's SDL3.dll ($Client)." }
 }
 $versionFile = Join-Path $root 'build\version.txt'
 $version = if (Test-Path $versionFile) { @(Get-Content $versionFile)[0].Trim() } else { '' }
 
-if ($oursInstalled) { Save-Aside $sdl } else { Move-Item $sdl $real }
-Copy-Item $built $sdl
+Restore-GameSdl
+if (Test-Path $shim) { Save-Aside $shim }
+Copy-Item $built $shim
 if (Test-Path $helper) { Save-Aside $helper }
 Copy-Item (Join-Path $root 'build\skylyrics-helper.ps1') $helper
-Unblock-File $sdl, $helper   # drop the downloaded-from-internet mark of a release zip
+Unblock-File $shim, $helper   # drop the downloaded-from-internet mark of a release zip
+if (Test-Path $receiptPath) { Save-Aside $receiptPath }
 [ordered]@{
     Owner = 'SkyLyrics'
     Version = $version
-    InstalledHash = Get-Sha $sdl
-    RealHash = Get-Sha $real
+    Layout = 'version'
+    InstalledHash = Get-Sha $shim
     Date = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
 } | ConvertTo-Json | Set-Content $receiptPath -Encoding utf8
-Write-Host "Installed into $clientDir. Log after start: $clientDir\skylyrics.log"
+Write-Host "Installed into $clientDir (as version.dll; the game's files stay original, so Hytale can update)."
+Write-Host "Log after start: $clientDir\skylyrics.log"
 Write-Host "Settings: $env:LOCALAPPDATA\SkyLyrics\settings.ini (created on first start). Insert in game = menu."

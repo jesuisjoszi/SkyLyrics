@@ -19,6 +19,14 @@ HOOKED = {"SDL_GL_SwapWindow", "SDL_GL_GetProcAddress",
           "SDL_GetGlobalMouseState", "SDL_GetRelativeMouseState", "SDL_SetWindowRelativeMouseMode",
           "SDL_SetWindowMouseGrab", "SDL_GetWindowSizeInPixels"}
 REAL = "SDL3_real"  # no dot in the module name: forwarder strings are split at a dot
+# The same DLL is also the game's version.dll (src/vershim.c): Windows' version.dll exports, passed on,
+# plus a marker the installers look for.
+VERSION_EXPORTS = [f"{n}=sl_{n}" for n in (
+    "GetFileVersionInfoA", "GetFileVersionInfoByHandle", "GetFileVersionInfoExA", "GetFileVersionInfoExW",
+    "GetFileVersionInfoSizeA", "GetFileVersionInfoSizeExA", "GetFileVersionInfoSizeExW", "GetFileVersionInfoSizeW",
+    "GetFileVersionInfoW", "VerFindFileA", "VerFindFileW", "VerInstallFileA", "VerInstallFileW",
+    "VerQueryValueA", "VerQueryValueW")] + [
+    "VerLanguageNameA=KERNEL32.VerLanguageNameA", "VerLanguageNameW=KERNEL32.VerLanguageNameW", "SkyLyricsShim"]
 
 
 def export_names(data: bytes) -> list[str]:
@@ -62,6 +70,7 @@ def main() -> None:
         raise SystemExit(f"SDL3.dll lacks {sorted(missing)}")
     lines = ["LIBRARY SDL3.dll", "EXPORTS"]
     lines += [n if n in HOOKED else f"{n}={REAL}.{n}" for n in names]
+    lines += VERSION_EXPORTS
     (out / "SDL3.def").write_text("\n".join(lines) + "\n", encoding="ascii")
     sha = hashlib.sha256(data).hexdigest().upper()
     (out / "sdl3_source.txt").write_text(f"{sha}\n{len(names)}\n", encoding="ascii")

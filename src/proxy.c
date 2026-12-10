@@ -22,7 +22,7 @@
 #endif
 
 #define SL_VERSION "0.1.5"
-#define SETTINGS_VERSION 2
+#define SETTINGS_VERSION 3
 
 // ---------------------------------------------------------------- SDL side
 typedef void SDL_Window;
@@ -610,7 +610,9 @@ static void settings_read(void)
     S.screenSide = ini_int(L"ScreenSide", 0, 0, SIDE_COUNT - 1);
     S.clouds = ini_int(L"SkyClouds", 0, 0, CLOUDS_COUNT - 1);
     S.worldOld = ini_int(L"WorldOldLineMs", 1000, 0, 10000);
-    S.updates = ini_int(L"AutoUpdate", 0, 0, UPDATE_COUNT - 1);   // opt-in: no GitHub call unless asked
+    // Install by itself unless turned off: players should never be stuck on an old SkyLyrics.
+    // Settings before v3 saved the old default (Off) without anyone choosing it: switched on once.
+    S.updates = version < 3 ? 2 : ini_int(L"AutoUpdate", 2, 0, UPDATE_COUNT - 1);
     S.background = ini_int(L"Background", 0, 0, 1);
     S.bgOpacity = ini_int(L"BackgroundOpacity", 45, 10, 90);
     S.widget = ini_int(L"Widget", 1, 0, 1);
@@ -4707,12 +4709,25 @@ static bool resolve(void)
     g_real = dlopen(p8, RTLD_NOW | RTLD_LOCAL);   // already loaded as our DT_NEEDED: same handle
 #endif
     if (!g_real) { sl_log("cannot load the game's SDL3 (%ls)", SL_REAL_FILE); return false; }
+    HMODULE m = g_real;
+    g_real = NULL;
+    sl_set_real(m);
+    return r_SwapWindow && r_GetProcAddress;
+}
+
+// The game's SDL3: loaded by resolve() (SDL3.dll proxy), or handed over by the version.dll shim
+// when the game asks it for a hooked SDL function.
+void sl_set_real(HMODULE m)
+{
+    if (g_real || !m) return;
+    g_real = m;
     r_SwapWindow = (PFN_SwapWindow)GetProcAddress(g_real, "SDL_GL_SwapWindow");
     r_GetProcAddress = (PFN_GetProcAddress)GetProcAddress(g_real, "SDL_GL_GetProcAddress");
     r_GetWindowSizeInPixels = (PFN_GetWindowSizeInPixels)GetProcAddress(g_real, "SDL_GetWindowSizeInPixels");
-    sl_log("SkyLyrics " SL_VERSION ": real SDL3 loaded");
-    return r_SwapWindow && r_GetProcAddress;
+    sl_log("SkyLyrics " SL_VERSION ": game SDL3 found");
 }
+
+const char *sl_version(void) { return SL_VERSION; }
 
 HMODULE sl_real_module(void)
 {
@@ -4737,6 +4752,9 @@ bool SDL_GL_SwapWindow(SDL_Window *window)
         g_pl = lang && !strncmp(lang, "pl", 2);
 #endif
         g_sysPl = g_pl;
+#ifdef _WIN32
+        sl_shim_start();   // version.dll status; the old SDL3.dll proxy moves itself to version.dll
+#endif
         settings_load();
         lang_apply();
         gl_init();
@@ -4773,7 +4791,7 @@ SDL_FunctionPointer SDL_GL_GetProcAddress(const char *proc)
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
-    if (reason == DLL_PROCESS_ATTACH) { g_self = inst; DisableThreadLibraryCalls(inst); }
+    if (reason == DLL_PROCESS_ATTACH) { g_self = inst; DisableThreadLibraryCalls(inst); sl_shim_attach(); }
     return TRUE;
 }
 #endif

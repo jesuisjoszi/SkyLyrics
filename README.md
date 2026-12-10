@@ -30,7 +30,7 @@ particles, a beat pulse and a now-playing panel.
 1. Download `SkyLyrics-<version>.zip` from [Releases](../../releases) and extract it anywhere.
 2. Close Hytale.
 3. Double click `SkyLyrics.cmd`.
-4. Pick the game with Left / Right (Release or Pre-release), then **Install / reinstall**.
+4. Pick the game with Left / Right (Release or Pre-release), then **Install / repair**.
 
 Hytale installed somewhere else (the setup says *not found*)? Choose **Add game folder...** and
 type or paste the folder with `HytaleClient.exe`, the game folder above it, or the whole Hytale
@@ -44,9 +44,9 @@ The same setup window also has:
 
 | Option | What it does |
 | --- | --- |
-| Install / reinstall | Installs SkyLyrics, or puts it back after a Hytale update replaced the game files |
+| Install / repair | Installs SkyLyrics, or repairs an older install that blocks Hytale updates |
 | Update from GitHub | Downloads the newest release, checks it and installs it |
-| Auto update | Off / Only tell me / Install by itself, the same setting as General > Updates in the game (Hytale must be closed) |
+| Auto update | Install by itself (default) / Only tell me / Off, the same setting as General > Updates in the game (Hytale must be closed) |
 | Uninstall | Removes SkyLyrics and restores the original game file |
 | Add game folder... | Adds a Hytale installed in another folder |
 | Open settings file | Opens `settings.ini` in Notepad |
@@ -65,6 +65,9 @@ It needs `python3`, `gdbus` (GLib) and Cairo, which most desktops already have. 
 any player that shows in the desktop's media controls (MPRIS): Spotify, browsers, most players.
 Settings live in `~/.config/skylyrics/settings.ini`, found lyrics in `~/.cache/skylyrics`. Windows
 font names fall back to the closest installed font.
+
+On Linux SkyLyrics still replaces the game's `libSDL3.so`. If the launcher will not update the
+game, run `bash install.sh uninstall` first, update, then install again.
 
 ## Where the lyrics show
 
@@ -202,7 +205,7 @@ open the menu.
 | My lyrics folder | button | Opens the folder for your own `.lrc` files, see [Where the lyrics come from](#where-the-lyrics-come-from) |
 | *SkyLyrics* | | |
 | Language | Auto / English / Polish | Language of the menu and messages; Auto follows your system |
-| Updates | Off / Only tell me / Install by itself | Looks for a new SkyLyrics on GitHub about a minute after the game starts (at most every 6 hours). *Install by itself* checks the download, makes sure it fits your game and swaps it in; the new version runs from the next game start. Off by default. On Linux it only tells you. |
+| Updates | Off / Only tell me / Install by itself | Looks for a new SkyLyrics on GitHub about a minute after the game starts (at most every 6 hours). *Install by itself* (the default) checks the download and swaps it in; the new version runs from the next game start. On Linux it only tells you. |
 | Author's website | button | Opens [josza.eu](https://josza.eu/) with more mods and tools |
 
 **Look**
@@ -342,15 +345,23 @@ With General > Updates switched on, SkyLyrics also reads its own latest release 
 
 ## What it does to your game
 
-SkyLyrics is a client-side `SDL3.dll` proxy in the game's `Client` folder. The game's own `SDL3.dll`
-is renamed to `SDL3_real.dll`; every replaced file is kept in `backups\` next to the installer, and
-**Uninstall** puts the original back. It works next to Aurora Shaders and never touches its files.
+SkyLyrics adds one file, `version.dll`, to the game's `Client` folder (Hytale has no file of that
+name, so Windows takes this one). No file of the game is changed, so the Hytale launcher can still
+check and update the game. **Uninstall** takes the file away again; our old files are kept in
+`backups\` next to the installer. It works next to Aurora Shaders and never touches its files.
 Nothing is added to worlds or servers.
+
+SkyLyrics 0.1.5 and older replaced the game's `SDL3.dll` instead. Newer versions undo that by
+themselves on the next game start, and **Install / repair** in the setup does it at once.
 
 ## Troubleshooting
 
-- **Nothing shows after a Hytale update**: the update replaced the game files. Run
-  `SkyLyrics.cmd` and choose Install / reinstall.
+- **The Hytale launcher says "Existing Hytale installation is corrupted"** and will not update: an
+  older SkyLyrics (0.1.5 or earlier) replaced the game's `SDL3.dll`. Close Hytale, run
+  `SkyLyrics.cmd` and choose **Install / repair** (or **Uninstall**), then start the launcher again.
+  Newer SkyLyrics never change game files, and an older install that updates itself repairs this
+  on its own at the next game start.
+- **Nothing shows after a Hytale update**: run `SkyLyrics.cmd` and choose Install / repair.
 - **No lyrics for a song**: none of the sources has it, or the player reports a strange title.
   The song name still shows in the panel. Lyrics found later are picked up the next time.
 - **Lyrics are early or late**: use General > Timing.

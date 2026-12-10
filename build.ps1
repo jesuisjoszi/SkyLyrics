@@ -43,9 +43,12 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $out 'zig-cache\global'
 $env:ZIG_LOCAL_CACHE_DIR = Join-Path $out 'zig-cache\local'
 & $zig cc -target x86_64-windows-gnu -O2 -shared -Wall -o (Join-Path $out 'SDL3.dll') `
-    (Join-Path $root 'src\proxy.c') (Join-Path $root 'src\nowplaying.c') (Join-Path $root 'src\input.c') (Join-Path $root 'src\SDL3.def') `
+    (Join-Path $root 'src\proxy.c') (Join-Path $root 'src\nowplaying.c') (Join-Path $root 'src\input.c') (Join-Path $root 'src\vershim.c') (Join-Path $root 'src\SDL3.def') `
     -lgdi32 -luser32 -lole32
 if ($LASTEXITCODE -ne 0) { throw "zig cc failed ($LASTEXITCODE)" }
+# One DLL, two names: version.dll is what install.ps1 puts in the game folder; SDL3.dll is for the
+# self-update of older SkyLyrics, which swap SDL3.dll (the new code then moves itself to version.dll).
+Copy-Item (Join-Path $out 'SDL3.dll') (Join-Path $out 'version.dll') -Force
 Copy-Item (Join-Path $root 'src\sdl3_source.txt') (Join-Path $out 'sdl3_source.txt') -Force
 Copy-Item (Join-Path $root 'src\helper.ps1') (Join-Path $out 'skylyrics-helper.ps1') -Force
 $ver = [regex]::Match((Get-Content (Join-Path $root 'src\proxy.c') -Raw), '#define SL_VERSION "([^"]+)"').Groups[1].Value
