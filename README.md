@@ -134,9 +134,11 @@ When a song has word timing the words follow it exactly; otherwise the words are
   font, weight, capitals).
 - Change anything by hand and the list shows *Your changes (not saved)* until you save them.
 - **Share as a code** copies everything you have set now as one line of text that starts with
-  `SL1-`. Send it on Discord or anywhere. Whoever copies it and clicks **Paste a code** gets the
-  same look at once (save it as one of your presets to keep it). No account or website is needed:
-  the code itself holds the settings. Your keys, Timing, language and update choice are not in it.
+  `SL1-`. Send it on Discord or anywhere. Whoever clicks the **Paste a code** field, pastes it
+  with Ctrl+V (or types it) and presses Enter gets the same look and the same place (sky, around
+  you or on screen) at once; save it as one of your presets to keep it. No account or website is
+  needed: the code itself holds the settings. Your keys, Timing, language and update choice are not
+  in it.
 
 | Preset | Look |
 | --- | --- |
@@ -212,7 +214,7 @@ open the menu.
 | Preset name | text | Name for the preset you save next, or a new name for the picked one (Enter) |
 | Save as my preset | 1 to 5 | Saves everything you have set now under that number |
 | Share as a code | button | Copies your settings as a code (`SL1-...`) to share |
-| Paste a code | button | Puts on the look of a code from the clipboard |
+| Paste a code | text | Paste a code with Ctrl+V (or type it), Enter puts its look on |
 | *Text* | | |
 | Style | 27 styles | How the line appears and moves |
 | Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |

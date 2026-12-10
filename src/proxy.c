@@ -308,6 +308,8 @@ static wchar_t g_presetName[5][NAME_MAX + 1];   // own names of my presets ("" =
 static wchar_t g_nameBuf[NAME_MAX + 1];         // the name field in the menu
 static int *g_textFocus;                        // text field being typed in (&g_nameRow / &g_hexRow), NULL = none
 static wchar_t g_hexBuf[8];                     // the colour code field while typing ("#RRGGBB")
+#define CODE_FIELD 255
+static wchar_t g_codeBuf[CODE_FIELD + 1];       // the preset code field ("SL1-...")
 
 static int hue_rgb(int deg)   // the hue slider's colour (lightened, readable on the sky) as 0xRRGGBB
 {
@@ -1481,7 +1483,7 @@ typedef struct {
     const wchar_t *unitEn, *unitPl;
     const wchar_t *hintEn, *hintPl;   // shown in the description card while the row is pointed at
 } Row;
-static int g_actLyrics, g_actSite, g_actCopy, g_actPaste, g_nameRow, g_hexRow;   // button / text rows point at an int of their own
+static int g_actLyrics, g_actSite, g_actCopy, g_codeRow, g_nameRow, g_hexRow;   // button / text rows point at an int of their own
 #define HEAD(tab, en, pl) { tab, K_HEADER, en, pl, NULL, 0, 0, 0, NULL, NULL, NULL, NULL }
 static const Row ROWS[] = {
     HEAD(0, L"Lyrics", L"Tekst"),
@@ -1531,9 +1533,9 @@ static const Row ROWS[] = {
     { 1, K_BUTTON, L"Share as a code", L"Udostępnij jako kod", &g_actCopy, 0, 0, 0, NULL, NULL,
       L"Copies everything you have set now as one line of text (SL1-...). Send it on Discord or anywhere: anyone can paste it below and get the same look. Keys, language, updates and timing are not in it.",
       L"Kopiuje wszystko, co teraz masz ustawione, jako jedną linijkę tekstu (SL1-...). Wyślij ją na Discordzie albo gdziekolwiek: każdy wklei ją niżej i dostanie ten sam wygląd. Klawisze, język, aktualizacje i synchronizacja nie są w nim." },
-    { 1, K_BUTTON, L"Paste a code", L"Wklej kod", &g_actPaste, 0, 0, 0, NULL, NULL,
-      L"Copy a SkyLyrics preset code (it starts with SL1-), then click here: its look goes on at once. Save it as one of your presets to keep it.",
-      L"Skopiuj kod presetu SkyLyrics (zaczyna się od SL1-), potem kliknij tutaj: jego wygląd włącza się od razu. Zapisz go jako swój preset, żeby go zachować." },
+    { 1, K_TEXT, L"Paste a code", L"Wklej kod", &g_codeRow, 0, 0, 0, NULL, NULL,
+      L"Click the field, paste a SkyLyrics preset code with Ctrl+V (or type it) and press Enter: its look goes on at once. Language, keys, updates and timing stay yours. Save it as one of your presets to keep it.",
+      L"Kliknij pole, wklej kod presetu SkyLyrics przez Ctrl+V (albo go wpisz) i naciśnij Enter: jego wygląd włącza się od razu. Język, klawisze, aktualizacje i synchronizacja zostają twoje. Zapisz go jako swój preset, żeby go zachować." },
     HEAD(1, L"Text", L"Tekst"),
     { 1, K_CHOICE, L"Style", L"Styl", &S.style, 0, STYLE_COUNT - 1, 1, NULL, NULL,
       L"The look of the line: colours, shape and its own effect. Animation below adds an entrance, an exit and motion to any style.",
@@ -1805,7 +1807,6 @@ static void row_value(const Row *r, wchar_t *out, int cap)
     else if (r->v == &g_actLyrics) _snwprintf(out, cap, L"%ls", TR(L"Open", L"Otwórz"));
     else if (r->v == &g_actSite) _snwprintf(out, cap, L"%ls", TR(L"Visit josza.eu", L"Odwiedź josza.eu"));
     else if (r->v == &g_actCopy) _snwprintf(out, cap, L"%ls", TR(L"Copy code", L"Kopiuj kod"));
-    else if (r->v == &g_actPaste) _snwprintf(out, cap, L"%ls", TR(L"Paste from clipboard", L"Wklej ze schowka"));
     else _snwprintf(out, cap, L"%d%ls", v, TR(r->unitEn, r->unitPl));
     out[cap - 1] = 0;
 }
@@ -2067,19 +2068,33 @@ static void preset_code_copy(void)
              : TR(L"Could not copy the preset code", L"Nie udało się skopiować kodu presetu"), g_lastMs);
 }
 
-static void preset_code_paste(void)
+// Ctrl+V in the code field: the clipboard's printable ASCII goes in (a code is ASCII only).
+static void code_field_paste(void)
 {
     PFN_GetClipboardText get = (PFN_GetClipboardText)(void *)GetProcAddress(g_real, "SDL_GetClipboardText");
     PFN_SDLFree sfree = (PFN_SDLFree)(void *)GetProcAddress(g_real, "SDL_free");
     char *text = get ? get() : NULL;
-    int r = preset_code_read(text);
+    size_t n = wcslen(g_codeBuf);
+    for (const char *c = text; c && *c && n < CODE_FIELD; c++) if (*c > 32 && *c < 127) g_codeBuf[n++] = (wchar_t)*c;
+    g_codeBuf[n] = 0;
     if (text && sfree) sfree(text);
-    if (r == CODE_OK) g_pick = -1;
+    g_menuDirty = true;
+}
+
+static void code_field_apply(void)   // Enter in the code field
+{
+    char text[CODE_FIELD + 1];
+    int i = 0;
+    for (; g_codeBuf[i] && i < CODE_FIELD; i++) text[i] = g_codeBuf[i] < 128 ? (char)g_codeBuf[i] : '?';
+    text[i] = 0;
+    int r = preset_code_read(text);
+    if (r == CODE_OK) { g_pick = -1; g_codeBuf[0] = 0; }
+    else if (r == CODE_NONE && !text[0]) return;   // an empty field: nothing to say
     static const wchar_t *const EN[] = { L"Preset code pasted: the look is on. Save it as your preset to keep it",
-        L"No preset code in the clipboard: copy one (SL1-...) first", L"This preset code is damaged: copy it again, all of it",
+        L"Not a preset code: it starts with SL1-", L"This preset code is damaged: copy it again, all of it",
         L"This preset code is from a newer SkyLyrics: update first" };
     static const wchar_t *const PL[] = { L"Kod presetu wklejony: wygląd włączony. Zapisz go jako swój preset, żeby go zachować",
-        L"W schowku nie ma kodu presetu: najpierw skopiuj kod (SL1-...)", L"Ten kod presetu jest uszkodzony: skopiuj go jeszcze raz, w całości",
+        L"To nie jest kod presetu: zaczyna się od SL1-", L"Ten kod presetu jest uszkodzony: skopiuj go jeszcze raz, w całości",
         L"Ten kod presetu jest z nowszego SkyLyrics: najpierw zaktualizuj" };
     toast(TR(EN[r], PL[r]), g_lastMs);
     g_menuDirty = true;
@@ -2096,7 +2111,6 @@ static void row_action(const Row *r)
         np_open_url(dir);
     } else if (r->v == &g_actSite) np_open_url(SITE_URL);
     else if (r->v == &g_actCopy) preset_code_copy();
-    else if (r->v == &g_actPaste) preset_code_paste();
 }
 
 // Choosing a preset puts its look on; changing a look row by hand makes it "own settings".
@@ -2330,7 +2344,7 @@ static void seg_label(const Row *r, int i, wchar_t *out, int cap)
     out[cap - 1] = 0;
 }
 
-static const int *const NEW_ROWS[] = { &g_actCopy, &g_actPaste };
+static const int *const NEW_ROWS[] = { &g_actCopy, &g_codeRow };
 
 static bool row_new(const Row *r)
 {
@@ -2581,8 +2595,10 @@ static void menu_render(float s)
             ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, 1, GOLD, on || hover ? 220 : 130);
             ui_text(F_ROWB, v, CTRL_X0, my - 16, CTRL_X1, my + 16, on ? WHITE : GOLD, 255, DT_CENTER | DT_VCENTER);
         } else if (r->kind == K_TEXT) {   // the preset name / colour code field
-            bool nf = g_textFocus == r->v, hex = r->v == &g_hexRow;
-            const wchar_t *buf = hex ? g_hexBuf : g_nameBuf;
+            bool nf = g_textFocus == r->v, hex = r->v == &g_hexRow, code = r->v == &g_codeRow;
+            const wchar_t *buf = hex ? g_hexBuf : code ? g_codeBuf : g_nameBuf;
+            size_t bl = wcslen(buf);
+            if (code && bl > 15) buf += bl - 15;   // a long code: its end, where the typing is
             ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, 0, BLACK, nf ? 96 : 64);
             ui_rect(CTRL_X0, my - 16, CTRL_X1, my + 16, 10, nf ? 1.5f : 1, nf || on || hover ? GOLD : WHITE, nf ? 230 : on || hover ? 150 : 22);
             if (hex) {   // swatch of the own colour
@@ -2593,7 +2609,8 @@ static void menu_render(float s)
                 else _snwprintf(v, 96, L"#%06X", c);
             } else {
                 ui_text(F_ICONS, L"\xE70F", CTRL_X0 + 4, my - 16, CTRL_X0 + 32, my + 16, nf ? GOLD : SUB, 255, DT_CENTER | DT_VCENTER);
-                if (buf[0] || nf) _snwprintf(v, 96, nf ? L"%ls|" : L"%ls", buf);
+                if (buf[0] || nf) _snwprintf(v, 96, nf ? L"%ls%ls|" : L"%ls%ls", code && bl > 15 ? L"…" : L"", buf);
+                else if (code) _snwprintf(v, 96, L"%ls", TR(L"SL1-...  Ctrl+V, then Enter", L"SL1-...  Ctrl+V, potem Enter"));
                 else _snwprintf(v, 96, L"%ls", TR(L"e.g. Evening, Concert", L"np. Wieczór, Koncert"));
             }
             v[95] = 0;
@@ -2771,7 +2788,7 @@ static void menu_key(int sc, int boost, double now)
     }
     g_drop = -1;
     if (g_textFocus) {
-        wchar_t *buf = g_textFocus == &g_hexRow ? g_hexBuf : g_nameBuf;
+        wchar_t *buf = g_textFocus == &g_hexRow ? g_hexBuf : g_textFocus == &g_codeRow ? g_codeBuf : g_nameBuf;
         if (sc == 42 && buf[0]) buf[wcslen(buf) - 1] = 0;
         else if (sc == 40 || sc == 88) text_commit();
         else if (sc == 41) g_textFocus = NULL;
@@ -2848,7 +2865,7 @@ static void text_commit(void)
 {
     int *f = g_textFocus;
     g_textFocus = NULL;
-    if (f == &g_hexRow) hex_commit(); else if (f == &g_nameRow) name_commit();
+    if (f == &g_hexRow) hex_commit(); else if (f == &g_nameRow) name_commit(); else if (f == &g_codeRow) code_field_apply();
 }
 
 static void menu_char(wchar_t ch)
@@ -2863,6 +2880,11 @@ static void menu_char(wchar_t ch)
             if (c >= 0) { S.ownRgb = c; S.hue = rgb_hue(c); S.palette = PAL_OWN; }
             g_menuDirty = true;
         }
+        return;
+    }
+    if (g_textFocus == &g_codeRow) {
+        size_t n = wcslen(g_codeBuf);
+        if (ch > 32 && ch < 127 && n < CODE_FIELD) { g_codeBuf[n] = ch; g_codeBuf[n + 1] = 0; g_menuDirty = true; }
         return;
     }
     if (g_textFocus) {
@@ -4323,7 +4345,8 @@ static void keys(double now)
     InEvent ev[64];
     int n = in_drain(ev, 64);   // events left over after closing are dropped
     for (int i = 0; i < n && g_menuOpen; i++) {
-        if (ev[i].type == IN_KEY) menu_key(ev[i].key, 1, now);
+        if (ev[i].type == IN_KEY && ev[i].key == 25 && (ev[i].ch & 0x00C0) && g_textFocus == &g_codeRow) code_field_paste();   // Ctrl+V
+        else if (ev[i].type == IN_KEY) menu_key(ev[i].key, 1, now);
         else if (ev[i].type == IN_CHAR) menu_char(ev[i].ch);
         else menu_mouse(&ev[i], now);
     }

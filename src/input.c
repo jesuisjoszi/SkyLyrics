@@ -126,13 +126,13 @@ static void sync_capture(void)
 static unsigned u32(const SdlEvent *e, int o) { unsigned v; memcpy(&v, e->b + o, 4); return v; }
 static float f32(const SdlEvent *e, int o) { float v; memcpy(&v, e->b + o, 4); return v; }
 
-// SDL3 event layouts: key: scancode @24; text: char * @24; motion: x @28 y @32;
+// SDL3 event layouts: key: scancode @24, mod @32; text: char * @24; motion: x @28 y @32;
 // button: button @24, x @28 y @32; wheel: y @28, direction @32, mouse x @36 y @40. Returns 1 = pass to the game.
 static int filter(SdlEvent *e)
 {
     if (!g_captured) return 1;
     switch (e->type) {
-    case 0x300: push(IN_KEY, 0, 0, (int)u32(e, 24), 0); return 0;   // key down (repeats too)
+    case 0x300: push(IN_KEY, 0, 0, (int)u32(e, 24), (wchar_t)(u32(e, 32) & 0xFFFF)); return 0;   // key down (repeats too), ch = SDL_Keymod
     case 0x301: case 0x302: return 0;                                 // key up, text editing
     case 0x303: {                                                     // text input (UTF-8)
         const char *s;

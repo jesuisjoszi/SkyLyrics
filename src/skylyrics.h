@@ -38,7 +38,7 @@ HMODULE sl_real_module(void);                      // SDL3_real.dll / the rename
 
 // input.c: menu input taken from SDL while the menu is open (event thread -> render thread).
 enum { IN_MOVE, IN_DOWN, IN_UP, IN_WHEEL, IN_KEY, IN_CHAR };
-typedef struct { int type; float x, y; int key; wchar_t ch; } InEvent;   // x, y in pixels; key = SDL scancode / button / wheel step
+typedef struct { int type; float x, y; int key; wchar_t ch; } InEvent;   // x, y in pixels; key = SDL scancode / button / wheel step; IN_KEY: ch = SDL_Keymod
 void in_capture(bool on);
 bool in_captured(void);
 int in_drain(InEvent *out, int max);
