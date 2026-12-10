@@ -2,24 +2,32 @@
 #   .\install.ps1                        install into the pre-release client (default)
 #   .\install.ps1 -Client release
 #   .\install.ps1 -Uninstall [-Client ...]
+#   .\install.ps1 -GameDir 'D:\Games\Hytale\Client'   a game installed somewhere else
 # Install: game SDL3.dll -> SDL3_real.dll, build\SDL3.dll -> SDL3.dll.
 # Nothing is deleted: replaced files go to backups\<time>\ in this project.
 # Aurora's opengl32.dll and shaderpack link are never touched.
 param(
     [ValidateSet('release', 'prerelease')][string]$Client = 'prerelease',
+    [string]$GameDir = '',   # the folder with HytaleClient.exe (or one above it); overrides -Client
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+$label = $Client
 $channel = @{ release = 'release'; prerelease = 'pre-release' }[$Client]
 $clientDir = Join-Path $env:APPDATA "Hytale\install\$channel\package\game\latest\Client"
+if ($GameDir) {
+    $clientDir = $GameDir
+    if (-not (Test-Path (Join-Path $clientDir 'HytaleClient.exe'))) { $clientDir = Join-Path $GameDir 'Client' }
+    $label = 'custom'   # $Client keeps its ValidateSet, so the name goes here
+}
 $sdl = Join-Path $clientDir 'SDL3.dll'
 $real = Join-Path $clientDir 'SDL3_real.dll'
 $receiptPath = Join-Path $clientDir '.skylyrics-install.json'
 $helper = Join-Path $clientDir 'skylyrics-helper.ps1'
-$backup = Join-Path $root ("backups\{0}-{1}" -f $Client, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$backup = Join-Path $root ("backups\{0}-{1}" -f $label, (Get-Date -Format 'yyyyMMdd-HHmmss'))
 
-if (-not (Test-Path (Join-Path $clientDir 'HytaleClient.exe'))) { throw "No Hytale client in $clientDir" }
+if (-not (Test-Path (Join-Path $clientDir 'HytaleClient.exe'))) { throw "No HytaleClient.exe in $clientDir" }
 if (Get-Process HytaleClient -ErrorAction SilentlyContinue) { throw 'Close Hytale first.' }
 
 function Get-Sha([string]$path) { (Get-FileHash $path -Algorithm SHA256).Hash }
@@ -82,7 +90,7 @@ $gameSdl = if ($oursInstalled) { $real } else { $sdl }
 
 # One build serves every game whose SDL3.dll exports nothing the build lacks.
 if (-not (Test-Path $built) -or -not (Test-Fits $built $gameSdl)) {
-    if (-not $canBuild) { throw "This SkyLyrics build does not fit this game version ($Client). Get the newest SkyLyrics." }
+    if (-not $canBuild -or $GameDir) { throw "This SkyLyrics build does not fit this game version ($label). Get the newest SkyLyrics." }
     Write-Host "Building for the $Client client first..."
     & (Join-Path $root 'build.ps1') -Client $Client
     if (-not (Test-Fits $built $gameSdl)) { throw "Build does not match the game's SDL3.dll ($Client)." }

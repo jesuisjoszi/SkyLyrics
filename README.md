@@ -32,6 +32,11 @@ particles, a beat pulse and a now-playing panel.
 3. Double click `SkyLyrics.cmd`.
 4. Pick the game with Left / Right (Release or Pre-release), then **Install / reinstall**.
 
+Hytale installed somewhere else (the setup says *not found*)? Choose **Add game folder...** and
+type or paste the folder with `HytaleClient.exe`, the game folder above it, or the whole Hytale
+folder; just Enter opens a folder picker. The folder then shows as *Own folder* next to Release and
+Pre-release (Del forgets it). From a command line: `.\install.ps1 -GameDir "D:\Games\Hytale\Client"`.
+
 Start the game, play a song in Spotify, a browser or any player that shows in the Windows media
 controls, and press **Insert** for the menu.
 
@@ -43,6 +48,7 @@ The same setup window also has:
 | Update from GitHub | Downloads the newest release, checks it and installs it |
 | Auto update | Off / Only tell me / Install by itself, the same setting as General > Updates in the game (Hytale must be closed) |
 | Uninstall | Removes SkyLyrics and restores the original game file |
+| Add game folder... | Adds a Hytale installed in another folder |
 | Open settings file | Opens `settings.ini` in Notepad |
 | Open log | Opens `skylyrics.log` of the chosen game |
 
@@ -127,6 +133,10 @@ When a song has word timing the words follow it exactly; otherwise the words are
 - A **ready-made look** changes only the look (style, colours, next line, background, brightness,
   font, weight, capitals).
 - Change anything by hand and the list shows *Your changes (not saved)* until you save them.
+- **Share as a code** copies everything you have set now as one line of text that starts with
+  `SL1-`. Send it on Discord or anywhere. Whoever copies it and clicks **Paste a code** gets the
+  same look at once (save it as one of your presets to keep it). No account or website is needed:
+  the code itself holds the settings. Your keys, Timing, language and update choice are not in it.
 
 | Preset | Look |
 | --- | --- |
@@ -201,6 +211,8 @@ open the menu.
 | Preset | My presets 1-5 + 12 looks | Pick one from the list, see [Presets](#presets) |
 | Preset name | text | Name for the preset you save next, or a new name for the picked one (Enter) |
 | Save as my preset | 1 to 5 | Saves everything you have set now under that number |
+| Share as a code | button | Copies your settings as a code (`SL1-...`) to share |
+| Paste a code | button | Puts on the look of a code from the clipboard |
 | *Text* | | |
 | Style | 27 styles | How the line appears and moves |
 | Long lines | One line / Rows, narrow / Rows, wide | Breaks a long line into rows under each other; a line too long for one row always wraps. Word styles keep one row and use smaller letters instead |

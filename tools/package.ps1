@@ -1,5 +1,6 @@
 # Makes the player download for a GitHub release: dist\SkyLyrics-<version>.zip
-#   SkyLyrics.cmd, setup.ps1, install.ps1, README.md, build\SDL3.dll, build\skylyrics-helper.ps1, build\version.txt
+#   SkyLyrics.cmd, setup.ps1, install.ps1, README.md, build\SDL3.dll, build\skylyrics-helper.ps1, build\version.txt,
+#   assets\eye\eye-*.txt (the setup's eye)
 #   and, after .\build-linux.ps1, dist\SkyLyrics-<version>-linux.tar.gz
 # Run .\build.ps1 first. Upload the zip as a release asset with the tag v<version>:
 # setup.ps1 "Update from GitHub" takes the first .zip of the latest release.
@@ -10,6 +11,8 @@ $stage = Join-Path ([IO.Path]::GetTempPath()) ("SkyLyrics-$ver-" + [guid]::NewGu
 New-Item -ItemType Directory (Join-Path $stage 'build') | Out-Null
 foreach ($f in 'SkyLyrics.cmd', 'setup.ps1', 'install.ps1', 'README.md') { Copy-Item (Join-Path $root $f) $stage }
 foreach ($f in 'SDL3.dll', 'skylyrics-helper.ps1', 'version.txt') { Copy-Item (Join-Path $root "build\$f") (Join-Path $stage 'build') }
+New-Item -ItemType Directory (Join-Path $stage 'assets\eye') | Out-Null   # the setup's eye animation
+Copy-Item (Join-Path $root 'assets\eye\eye-*.txt') (Join-Path $stage 'assets\eye')
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 $zip = Join-Path $dist "SkyLyrics-$ver.zip"
