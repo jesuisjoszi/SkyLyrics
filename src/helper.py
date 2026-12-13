@@ -11,6 +11,8 @@
 # Now playing comes from MPRIS over the session D-Bus (gdbus from GLib), lyrics from own .lrc files
 # first, then lrclib.net, NetEase and Kugou (title / artist / album / length only), cached in ~/.cache/skylyrics/lyrics.
 # No cover art on Linux (yet). Python 3 standard library only.
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import NamedTemporaryFile
 import base64, hashlib, json, os, re, subprocess, sys, time, urllib.parse, urllib.request
 
 UA = 'SkyLyrics/0.1'
@@ -262,8 +264,9 @@ def get_lyrics(title, artist, album, dur_s):
         misses.add(key)
         return None
     os.makedirs(cache_dir, exist_ok=True)
-    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+    with NamedTemporaryFile(mode='w', dir=cache_dir, encoding='utf-8', delete=False) as f:
         f.write(text)
+    os.replace(f.name, path)
     return text
 
 
@@ -330,7 +333,7 @@ def check_update(version):
     tag = str(get_json('https://api.github.com/repos/jesuisjoszi/SkyLyrics/releases/latest').get('tag_name', '')).lstrip('v')
     new = vtuple(tag)
     if have and new and new > have:
-        emit(f'U\t1\t{tag}')
+        return tag
 
 
 def arg(name, default):
@@ -347,14 +350,21 @@ def main():
     except Exception:
         emit('X\tgdbus not found (install the glib2 / libglib2.0-bin package)')
         return 1
+    workers = ThreadPoolExecutor(max_workers=2)
+    lyrics = update = None
     key, follow, cur, tick, pos_at = None, None, None, 0, 0.0
     while True:
         try:
             if parent and tick % 8 == 0 and os.getppid() != parent:
                 return 0   # the game is gone
             if update_mode > 0 and tick == 240:   # ~1 min after start, once
+                update = workers.submit(check_update, version)
+            if update and update.done():
                 try:
-                    check_update(version)
+                    task, update = update, None
+                    tag = task.result()
+                    if tag:
+                        emit(f'U\t1\t{tag}')
                 except Exception as e:   # network errors are OSError too: never let them end the helper
                     emit('X\tupdate check: ' + clean(str(e)))
             if tick % 4 == 0:   # every second: who plays what
@@ -364,14 +374,27 @@ def main():
                 pos_at = time.monotonic()
                 if not cur or not cur['title']:
                     if key != '':
+                        if lyrics:
+                            lyrics.cancel()
+                            lyrics = None
                         key = ''
                         emit('T\t\t')
                         emit('E\t0')
                 elif f"{cur['artist']}|{cur['title']}|{cur['album']}" != key:
                     key = f"{cur['artist']}|{cur['title']}|{cur['album']}"
                     emit(f"T\t{cur['title']}\t{cur['artist']}")
-                    send_lyrics(get_lyrics(cur['title'], cur['artist'], cur['album'], cur['len'] // 1000), cur['len'])
-                    pos_at = time.monotonic()
+                    if lyrics:
+                        lyrics.cancel()
+                    lyrics = workers.submit(get_lyrics, cur['title'], cur['artist'], cur['album'], cur['len'] // 1000)
+                    duration = cur['len']
+            if lyrics and lyrics.done():
+                task, lyrics = lyrics, None
+                try:
+                    text = task.result()
+                except Exception as exc:
+                    emit('X\tlyrics: ' + clean(str(exc)))
+                    text = None
+                send_lyrics(text, duration)
             if cur and cur['title']:
                 playing = cur['status'] == 'Playing'
                 pos = cur['pos'] + ((time.monotonic() - pos_at) * 1000 if playing else 0)

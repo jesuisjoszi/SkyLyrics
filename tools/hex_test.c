@@ -1,5 +1,5 @@
 // Self-check of the colour code field: parse_hex / rgb_hue / hue_rgb.
-// Build: tools/zig/zig.exe cc -target x86_64-windows-gnu -I src tools/hex_test.c src/nowplaying.c src/input.c -lgdi32 -luser32 -lole32
+// Build: tools/zig/zig.exe cc -target x86_64-windows-gnu -I src tools/hex_test.c src/nowplaying.c src/input.c src/vershim.c -lgdi32 -luser32 -lole32
 #include "../src/proxy.c"
 #include <assert.h>
 #include <stdio.h>

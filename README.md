@@ -46,7 +46,7 @@ The same setup window also has:
 | --- | --- |
 | Install / repair | Installs SkyLyrics, or repairs an older install that blocks Hytale updates |
 | Update from GitHub | Downloads the newest release, checks it and installs it |
-| Auto update | Install by itself (default) / Only tell me / Off, the same setting as General > Updates in the game (Hytale must be closed) |
+| Auto update | Install by itself (default) / Only tell me / Off, the same setting as Settings > Updates in the game (Hytale must be closed) |
 | Uninstall | Removes SkyLyrics and restores the original game file |
 | Add game folder... | Adds a Hytale installed in another folder |
 | Open settings file | Opens `settings.ini` in Notepad |
@@ -71,7 +71,7 @@ game, run `bash install.sh uninstall` first, update, then install again.
 
 ## Where the lyrics show
 
-Chosen in **General > Show lyrics**.
+Chosen in **Start > Show lyrics**.
 
 | Mode | Description |
 | --- | --- |
@@ -82,7 +82,7 @@ Chosen in **General > Show lyrics**.
 
 ## Styles
 
-Chosen in **Look > Style**. The first 14 animate the whole line, the other 13 animate every word on its own.
+Chosen in **Look > Text > Style**. The first 14 animate the whole line, the other 13 animate every word on its own.
 
 **Line styles**
 
@@ -125,7 +125,7 @@ When a song has word timing the words follow it exactly; otherwise the words are
 
 ## Presets
 
-**Look > Preset** is one list: your own presets on top, ready-made looks below.
+**Look > Presets > Preset** is one list: your own presets on top, ready-made looks below.
 
 - **Save as my preset 1-5**: click a number and everything you have set now (look, place, panel)
   is saved as that preset. Grey numbers are empty, a bright one is replaced.
@@ -135,7 +135,7 @@ When a song has word timing the words follow it exactly; otherwise the words are
   the language and the update choice stay as they are.
 - A **ready-made look** changes only the look (style, colours, next line, background, brightness,
   font, weight, capitals).
-- Change anything by hand and the list shows *Your changes (not saved)* until you save them.
+- Editing the look by hand switches the preset list to *Custom*.
 - **Share as a code** copies everything you have set now as one line of text that starts with
   `SL1-`. Send it on Discord or anywhere. Whoever clicks the **Paste a code** field, pastes it
   with Ctrl+V (or types it) and presses Enter gets the same look and the same place (sky, around
@@ -180,17 +180,27 @@ each word as it is sung, a burst of notes, a shooting star or a firework when a 
 
 ## Settings
 
-![The in-game menu](docs/menu.png)
+![Start](docs/menu-start.png)
 
-Every setting is in the in-game menu (Insert), grouped in sections on six tabs. Point at a setting
-and the card on the right tells you what it does; the preview above it shows your lyrics look. The
-search box at the top finds a setting by name. Changes apply at once and are saved. A setting that
-does nothing with your other choices (for example Background opacity while the background is off,
-or the Sky tab while lyrics show around you) is dimmed, and the card says what it depends on.
-After an update, new settings and their tabs carry a small red dot for the first five times you
-open the menu.
+![Look](docs/menu-look.png)
 
-**General**
+Offline renders in Polish. The live preview is drawn by the game.
+
+Press Insert to open the menu. Start offers the current mode, preset, size, timing,
+next line and player switch. Click a palette card for one of the twelve ready-made looks.
+Use the Preset list to recall a saved slot. Changes take effect immediately.
+
+- **Look** opens one section at a time. Click the heading or press Enter.
+- **Position** follows the selected mode. Switch modes here or on Start.
+- **Player** holds the cover, layout, animation and display duration.
+- **Settings** includes per-song timing, menu scale (85–140%, limited by window size),
+  particle budget (24, 64 or 128), language, updates and local lyrics.
+
+Type a setting, group or section name in English or Polish to find hidden controls too.
+The description card explains why a dimmed setting has no effect. Esc clears the search.
+Menu scale and particle budget stay local when loading or sharing a preset.
+
+**Start and Settings**
 
 | Setting | Range | Description |
 | --- | --- | --- |
@@ -199,7 +209,7 @@ open the menu.
 | Timing (+ = earlier) | -5000 to +5000 ms | Moves the lyrics earlier or later when they do not match the song |
 | This song only | -5000 to +5000 ms | Extra timing for the song playing now, remembered and used every time it plays again (added to Timing) |
 | When the music pauses | Hide the lyrics / Keep the line / Keep it, dimmed | What the lyrics do while the song is paused |
-| In the main menu and loading | on / off | Lyrics outside a world too (off by default) |
+| Menu and loading screens | on / off | Lyrics outside a world too (off by default) |
 | Look in the menu | 5 looks | How the lyrics look in the main menu and while loading |
 | *Own lyrics* | | |
 | My lyrics folder | button | Opens the folder for your own `.lrc` files, see [Where the lyrics come from](#where-the-lyrics-come-from) |
@@ -252,7 +262,7 @@ open the menu.
 | Background behind the text | on / off | A dark rounded box, easier to read on a bright sky |
 | Background opacity | 10 to 90 % | How dark that box is |
 
-**Sky**
+**Position – Sky**
 
 | Setting | Range | Description |
 | --- | --- | --- |
@@ -260,7 +270,7 @@ open the menu.
 | Height above the horizon | 5 to 80 degrees | How high the text hangs |
 | Clouds | Auto, Behind the clouds, In front of the clouds | Auto keeps the text in front of Aurora Shaders' volumetric clouds and behind the game's own clouds |
 
-**Around you**
+**Position – Around you**
 
 | Setting | Range | Description |
 | --- | --- | --- |
@@ -279,7 +289,7 @@ open the menu.
 | Keep in view | on / off | Never lets the text drift far from where you look |
 | Gentle floating | on / off | The text bobs gently up and down |
 
-**Screen**
+**Position – Screen**
 
 | Setting | Range | Description |
 | --- | --- | --- |
@@ -289,11 +299,11 @@ open the menu.
 
 ## Now-playing panel
 
-**Now playing** tab: a small panel with the album cover, title and artist.
+**Player** tab: a small panel with the album cover, title and artist.
 
 | Setting | Range | Description |
 | --- | --- | --- |
-| Show what is playing | on / off | Turns the panel on |
+| Enable player | on / off | Turns the panel on |
 | Layout | Title and artist / One line / Cover only | What the panel shows |
 | Background | None / Glass / Card | Behind the panel; None gives the text a soft shadow |
 | Place | Top left / Top right / Bottom left / Bottom right / Your spot | Corner, or drag the panel anywhere with the mouse while the menu is open |
@@ -303,11 +313,11 @@ open the menu.
 | Cover shape | Rounded square / Circle / Vinyl record (turns) | Vinyl record turns while music plays. Cover only + None + Vinyl record = just a spinning record |
 | Equaliser | Off / Green / Cover colour / White | The small bouncing bars |
 | When a song starts | None / Fade in / Slide in from the edge / Pop | How the panel comes in for a new song |
-| Show the panel | Always / For a moment when a song starts | Only for 8 seconds after a song starts (always while the menu is open) |
+| Display duration | Always / For a moment when a song starts | Only for 8 seconds after a song starts (always while the menu is open) |
 
 ## Main menu and loading screens
 
-Off by default. Turn on **General > In the main menu and loading** and pick a look: Subtitles,
+Off by default. Turn on **Settings > Menu and loading screens** and pick a look: Subtitles,
 Karaoke, Big in the middle, Neon, or Like in the game (your own settings).
 
 ![Lyrics in the Hytale main menu](docs/main-menu.gif)
@@ -337,10 +347,10 @@ other players). Lyrics are looked up on lrclib.net first, then NetEase and Kugou
 "Song (Official Video) ft. Someone" or channels like "Artist - Topic" are cleaned up before the search.
 Only the title, artist, album and length are sent. Found lyrics are cached on your PC.
 
-**Your own lyrics**: General > *My lyrics folder* opens `%LOCALAPPDATA%\SkyLyrics\my-lyrics`
+**Your own lyrics**: Settings > *My lyrics folder* opens `%LOCALAPPDATA%\SkyLyrics\my-lyrics`
 (Linux `~/.config/skylyrics/my-lyrics`). Put `.lrc` files there named `Artist - Title.lrc` (or just
 `Title.lrc`); they are used before any website. A file without timestamps is spread over the song.
-With General > Updates switched on, SkyLyrics also reads its own latest release on GitHub
+With Settings > Updates switched on, SkyLyrics also reads its own latest release on GitHub
 (api.github.com); nothing about you or your music is sent there.
 
 ## What it does to your game
@@ -364,11 +374,16 @@ themselves on the next game start, and **Install / repair** in the setup does it
 - **Nothing shows after a Hytale update**: run `SkyLyrics.cmd` and choose Install / repair.
 - **No lyrics for a song**: none of the sources has it, or the player reports a strange title.
   The song name still shows in the panel. Lyrics found later are picked up the next time.
-- **Lyrics are early or late**: use General > Timing.
+- **Lyrics are early or late**: use Start > Timing.
 - **Something else**: ask on [Discord](https://discord.com/invite/6cmUR94bhA) (the in-game menu has a
   *Help on Discord* button too) and include the log from the setup window.
 
-More mods and tools by the author: [josza.eu](https://josza.eu/) (General > *Author's website* in the menu).
+More mods and tools by the author: [josza.eu](https://josza.eu/) (Settings > *Author's website* in the menu).
+
+## Regression tests
+
+After the first Windows build, run 'powershell -NoProfile -File tools/test.ps1'.
+The tests use a temporary profile, an offline menu renderer and simulated media sources.
 
 ## Build from source
 

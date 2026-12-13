@@ -1,4 +1,4 @@
-# SkyLyrics helper: started hidden by SDL3.dll, talks over stdout (UTF-8, one record per line).
+﻿# SkyLyrics helper: started hidden by SDL3.dll, talks over stdout (UTF-8, one record per line).
 #   T<tab>title<tab>artist    new track (empty title = nothing playing)
 #   L<tab>ms<tab>text<tab>w   one lyric line; w = comma list of word start times (ms after the
 #                             line start) when the lyrics have word timing, else empty
@@ -28,7 +28,7 @@ try {
         $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
     function Await($op, [type]$type) {
         $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
-        $null = $task.Wait(5000)
+        if (-not $task.Wait(5000)) { throw "Media session timed out" }
         $task.Result
     }
     $mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
@@ -43,8 +43,8 @@ $cacheDir = Join-Path $env:LOCALAPPDATA 'SkyLyrics\lyrics'
 New-Item -ItemType Directory -Force $cacheDir | Out-Null
 $myDir = Join-Path $env:LOCALAPPDATA 'SkyLyrics\my-lyrics'   # the player's own .lrc files (menu button opens it)
 New-Item -ItemType Directory -Force $myDir | Out-Null
-$sha = [Security.Cryptography.SHA1]::Create()
 $misses = @{}
+$clientRoot = $PSScriptRoot
 Add-Type -AssemblyName System.Drawing
 $artDir = Join-Path $env:LOCALAPPDATA 'SkyLyrics\art'
 New-Item -ItemType Directory -Force $artDir | Out-Null
@@ -255,7 +255,7 @@ function Check-Update {
     $rel = Get-Json 'https://api.github.com/repos/jesuisjoszi/SkyLyrics/releases/latest'
     $tag = ([string]$rel.tag_name).TrimStart('v')
     if (-not [version]::TryParse($tag, [ref]$new) -or $new -le $have) { return }
-    $client = $PSScriptRoot
+    $client = $clientRoot
     $receiptPath = Join-Path $client '.skylyrics-install.json'
     $receipt = if (Test-Path $receiptPath) { Get-Content $receiptPath -Raw | ConvertFrom-Json } else { $null }
     if ($receipt -and $receipt.Version -eq $tag) { return }   # already installed, waits for the next start
@@ -315,6 +315,36 @@ function Pick-Session($prev) {
     $pick
 }
 
+# Workers return data only. The playback loop owns stdout and discards stale results.
+function New-Worker([string]$command, [object[]]$arguments) {
+    $ps = [PowerShell]::Create()
+    $code = 'param($cacheDir,$myDir,$misses,$clientRoot,$Version,$UpdateMode,$command,$arguments)
+        $ErrorActionPreference = "Stop"
+        $ProgressPreference = "SilentlyContinue"
+        $sha = [Security.Cryptography.SHA1]::Create()
+        function Emit([string]$s) { $s }
+    '
+    foreach ($name in 'Clean','Esc','Get-Json','Core-Title','Main-Artist','Norm','Same-Song','Strip-Credits',
+        'Timed-Lines','From-Lrclib','From-Netease','From-Kugou','From-MyFolder','Get-Lyrics','Get-Sha','Put-Aside','Check-Update') {
+        $body = (Get-Item "Function:$name").Definition
+        $code += "function $name {`n$body`n}`n"
+    }
+    # Keep metadata out of executable script text.
+    [void]$ps.AddScript($code + 'try { & $command @arguments } finally { $sha.Dispose() }')
+    foreach ($value in @($cacheDir,$myDir,$misses,$clientRoot,$Version,$UpdateMode,$command)) { [void]$ps.AddArgument($value) }
+    [void]$ps.AddArgument($arguments)
+    [pscustomobject]@{ Engine = $ps; Handle = $ps.BeginInvoke() }
+}
+
+function Read-Worker($job) {
+    try { $job.Engine.EndInvoke($job.Handle) }
+    finally { $job.Engine.Dispose() }
+}
+
+$lyricJob = $null
+$updateJob = $null
+$pending = $null
+$generation = 0
 $key = $null
 $artTries = 0
 $tick = 0
@@ -323,12 +353,17 @@ while ($true) {
     try {
         if ($ParentPid -and ($tick % 8 -eq 0) -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
         if ($UpdateMode -gt 0 -and $tick -eq 240) {   # ~1 min after start, once
-            try { Check-Update } catch { Emit "X`tupdate check: $(Clean $_.Exception.Message)" }
+            try { $updateJob = New-Worker Check-Update @() } catch { Emit "X`tupdate check: $(Clean $_.Exception.Message)" }
             $w.Flush()
+        }
+        if ($updateJob -and $updateJob.Handle.IsCompleted) {
+            try { Read-Worker $updateJob | ForEach-Object { Emit $_ } }
+            catch { Emit "X`tupdate check: $(Clean $_.Exception.Message)" }
+            finally { $updateJob = $null }
         }
         if ($tick % 4 -eq 0 -or -not $s) { $s = Pick-Session $s }
         if (-not $s) {
-            if ($key -ne '') { $key = ''; Emit "T`t`t"; Emit "E`t0" }
+            if ($key -ne '') { $generation++; $pending = $null; $key = ''; Emit "T`t`t"; Emit "E`t0" }
             Emit "P`t0`t0"; $w.Flush(); Start-Sleep -Milliseconds 1000; $tick++; continue
         }
         $tl = $s.GetTimelineProperties()
@@ -340,10 +375,27 @@ while ($true) {
                 Emit "T`t$(Clean $p.Title)`t$(Clean $p.Artist)"; $w.Flush()
                 $artTries = 6   # players often publish the cover a moment after the title
                 $durMs = $tl.EndTime.TotalMilliseconds
-                $lrc = if ($p.Title) { Get-Lyrics (Clean $p.Title) (Clean $p.Artist) (Clean $p.AlbumTitle) ([int]($durMs / 1000)) } else { $null }
-                Send-Lyrics $lrc $durMs
-                $tl = $s.GetTimelineProperties()
+                $generation++
+                $pending = @((Clean $p.Title), (Clean $p.Artist), (Clean $p.AlbumTitle), [int]($durMs / 1000))
             }
+        }
+        if ($lyricJob -and $lyricJob.Handle.IsCompleted) {
+            try {
+                $result = Read-Worker $lyricJob
+                if ($jobGeneration -eq $generation) { Send-Lyrics $result $jobDuration }
+            } catch {
+                if ($jobGeneration -eq $generation) { Emit "X`tlyrics: $(Clean $_.Exception.Message)"; Emit "E`t0" }
+            } finally { $lyricJob = $null }
+        }
+        if ($pending -and -not $lyricJob) {
+            $stopping = $null
+            $jobGeneration = $generation
+            $jobDuration = $durMs
+            if ($pending[0]) { $lyricJob = New-Worker Get-Lyrics $pending }
+            else { Emit "E`t0" }
+            $pending = $null
+        } elseif ($pending -and $lyricJob -and -not $stopping) {
+            $stopping = $lyricJob.Engine.BeginStop($null, $null)
         }
         if ($artTries -gt 0 -and $tick % 4 -eq 0) {
             $artTries--
