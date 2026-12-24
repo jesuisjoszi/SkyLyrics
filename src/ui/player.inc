@@ -21,7 +21,8 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
     }
     bool only = S.widgetLayout == WLAY_COVER, disc = S.widgetShape == WSHAPE_VINYL, round = S.widgetShape != WSHAPE_SQUARE;
     g_widUW = only ? WID_H : WID_W;
-    ui_begin((int)(g_widUW * ws + 0.5f), (int)(WID_H * ws + 0.5f), ws);
+    ui_begin(g_widPix, (int)(g_widUW * ws + 0.5f), (int)(WID_H * ws + 0.5f), ws);
+    memset(g_widPix, 0, (size_t)U.w * U.h * 4);
     if (bgs == WBG_GLASS) ui_rect(0, 0, g_widUW, WID_H, 30, 0, RGB(8, 8, 12), 110);
     if (bgs == WBG_CARD) {
         ui_rect(0, 0, g_widUW, WID_H, 26, 0, RGB(18, 15, 13), 228);
@@ -34,42 +35,7 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
     if (S.widgetCover || only) {
         float cx = line ? 8 : 12, rad = round ? cs / 2 : line ? 10 : 14;
         if (disc) { g_widCov[0] = cx + cs / 2; g_widCov[1] = cy + cs / 2; g_widCov[2] = cs / 2; }
-        int px0 = (int)(cx * ws), py0 = (int)(cy * ws), pw = (int)(cs * ws + 0.5f);
-        FillRect(dc, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
-#ifdef _WIN32
-        HBITMAP bmp = art[0] ? (HBITMAP)LoadImageW(NULL, art, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION) : NULL;
-        if (bmp) {
-            BITMAP bi;
-            GetObject(bmp, sizeof bi, &bi);
-            HDC m = CreateCompatibleDC(dc);
-            HGDIOBJ old = SelectObject(m, bmp);
-            SetStretchBltMode(dc, HALFTONE);
-            SetBrushOrgEx(dc, 0, 0, NULL);
-            StretchBlt(dc, px0, py0, pw, pw, m, 0, 0, bi.bmWidth, bi.bmHeight, SRCCOPY);
-            SelectObject(m, old);
-            DeleteDC(m);
-            DeleteObject(bmp);
-        } else
-#else
-        (void)art;   // no covers on Linux yet: the note placeholder
-#endif
-        {
-            RECT r = { px0, py0, px0 + pw, py0 + pw };
-            HBRUSH br = CreateSolidBrush(RGB(58, 43, 29));
-            FillRect(dc, &r, br);
-            DeleteObject(br);
-            SelectObject(dc, g_widTitleFont);
-            SetTextColor(dc, RGB(242, 192, 102));
-            DrawTextW(dc, L"♪", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        }
-        GdiFlush();
-        float h = pw / 2.0f;
-        for (int y = py0; y < py0 + pw && y < U.h; y++)
-            for (int x = px0; x < px0 + pw && x < U.w; x++) {
-                float k = rr_cov(x + 0.5f, y + 0.5f, px0 + h, py0 + h, h, h, rad * ws, 0);
-                const unsigned char *p = c->bits + (y * c->w + x) * 4;
-                if (k > 0) ui_px(y * U.w + x, p[0], p[1], p[2], (int)(k * (bgs == WBG_NONE ? 240 : 255)));
-            }
+        ui_cover(art, cx, cy, cs, rad, g_widTitleFont, L"♪", bgs == WBG_NONE ? 240 : 255);
         if (disc) {   // grooves and the centre hole (they turn with the cover in the shader); sizes for an 80-unit cover
             float k = cs / 80, mx = cx + cs / 2, my = cy + cs / 2;
             ui_rect(cx + 7 * k, cy + 7 * k, cx + cs - 7 * k, cy + cs - 7 * k, cs / 2, 0.8f, RGB(0, 0, 0), 70);
@@ -82,7 +48,7 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
     }
     g_widTX = tx;
     if (only) {   // no text: just the cover
-        upload(g_widTex, U.w, U.h, GL_BGRA, g_uiPix);
+        upload(g_widTex, U.w, U.h, GL_BGRA, g_widPix);
         g_widPW = U.w;
         g_widPH = U.h;
         return;
@@ -153,7 +119,7 @@ static void widget_render(const wchar_t *title, const wchar_t *artist, const wch
             if (p[1]) ui_px(y * W + x, 208, 216, 226, p[1] * 235 / 255);   // artist: soft light grey
             if (p[2]) ui_px(y * W + x, 255, 255, 255, p[2]);               // title: white
         }
-    upload(g_widTex, U.w, U.h, GL_BGRA, g_uiPix);
+    upload(g_widTex, U.w, U.h, GL_BGRA, g_widPix);
     g_widPW = U.w;
     g_widPH = U.h;
 }

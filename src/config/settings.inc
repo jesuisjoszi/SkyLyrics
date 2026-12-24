@@ -18,7 +18,10 @@ static int g_pick = -1, g_saveTo = -1;
 static wchar_t g_presetName[5][NAME_MAX + 1];   // own names of my presets ("" = "My preset N")
 static wchar_t g_nameBuf[NAME_MAX + 1];         // the name field in the menu
 static int *g_textFocus;                        // text field being typed in (&g_nameRow / &g_hexRow), NULL = none
+static bool g_nameTyped;                        // the name was typed, not just shown for the picked preset
 static wchar_t g_hexBuf[8];                     // the colour code field while typing ("#RRGGBB")
+static bool g_hexFresh;                         // it still shows the colour in use: typing replaces it
+static int g_hexOld[3];                         // palette, hue and own colour from before typing, for Esc
 #define CODE_FIELD 255
 static wchar_t g_codeBuf[CODE_FIELD + 1];       // the preset code field ("SL1-...")
 
@@ -57,12 +60,20 @@ static int parse_hex(const wchar_t *t)   // "#RGB" / "#RRGGBB", # optional; -1 =
 }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static float clamp01(float k) { return k < 0 ? 0 : k > 1 ? 1 : k; }
 
 static int ini_int(const wchar_t *key, int def, int lo, int hi)
 {
     wchar_t s[24];   // read as text: GetPrivateProfileInt may turn negative values into 0
     GetPrivateProfileStringW(L"SkyLyrics", key, L"", s, 24, g_ini);
     return clampi(s[0] ? (int)wcstol(s, NULL, 10) : def, lo, hi);
+}
+
+// A key of ours. 0 = none, 1 and 2 = the left and right mouse button, a word reads as 0: the default instead.
+static int ini_key(const wchar_t *key, int def)
+{
+    int v = ini_int(key, def, 0, 254);
+    return v < 3 ? def : v;
 }
 
 static bool g_writeFailed;
@@ -177,8 +188,9 @@ static void settings_save(void)
     valid = true;
 }
 
-// Lexend / Noto Sans come with the game (Client/Data/Shared/UI/Fonts): used from there, private
-// to this process, never copied.
+// Lexend, Noto Sans and Nunito Sans come with the game (Client/Data/Shared/UI/Fonts): used from
+// there, private to this process, never copied.
+static bool g_gameFonts;   // Lexend and Nunito Sans are in: the menu uses them, else Segoe UI
 static void fonts_load(void)
 {
 #ifdef _WIN32
@@ -186,14 +198,16 @@ static void fonts_load(void)
 #else
 #define SL_FONT_DIR L"Data/Shared/UI/Fonts/"
 #endif
-    static const wchar_t *files[2] = { SL_FONT_DIR L"Lexend-Bold.ttf", SL_FONT_DIR L"NotoSans-Bold.ttf" };
-    int ok = 0;
-    for (int i = 0; i < 2; i++) {
+    static const wchar_t *const FILES[3] = { SL_FONT_DIR L"Lexend-Bold.ttf",
+        SL_FONT_DIR L"NunitoSans-VariableFont_YTLC,opsz,wdth,wght.ttf", SL_FONT_DIR L"NotoSans-Bold.ttf" };
+    bool ok[3];
+    for (int i = 0; i < 3; i++) {
         wchar_t path[MAX_PATH];
-        sl_path(path, files[i]);
-        ok += AddFontResourceExW(path, FR_PRIVATE, 0) > 0;
+        sl_path(path, FILES[i]);
+        ok[i] = AddFontResourceExW(path, FR_PRIVATE, 0) > 0;
     }
-    sl_log("game fonts loaded: %d of 2", ok);
+    g_gameFonts = ok[0] && ok[1];
+    sl_log("game fonts loaded: %d of 3", ok[0] + ok[1] + ok[2]);
 }
 
 #ifdef _WIN32
@@ -285,7 +299,12 @@ static void settings_load(void)
         wchar_t path[MAX_PATH];
         my_preset_path(path, i);
         GetPrivateProfileStringW(L"SkyLyrics", L"PresetName", L"", g_presetName[i], NAME_MAX + 1, path);
+#ifdef _WIN32
+        wchar_t raw[NAME_MAX + 1];   // not in presets saved before 0.3.0
+        if (GetPrivateProfileStructW(L"SkyLyrics", L"PresetNameRaw", raw, sizeof raw, path)) { raw[NAME_MAX] = 0; wcscpy(g_presetName[i], raw); }
+#endif
     }
+    if (g_pick < 0 || g_pick >= MYPRESET_COUNT || !g_slotUsed[g_pick]) g_pick = S.preset ? S.preset + MYPRESET_COUNT - 1 : -1;   // the mark = the look that is on
     if (g_pick >= 0 && g_pick < MYPRESET_COUNT) wcscpy(g_nameBuf, g_presetName[g_pick]);
     if (ini_int(L"NewsId", 0, 0, 1000000) == NEWS_ID) g_newsOpens = ini_int(L"NewsOpens", 0, 0, 1000);
     else {   // new things since the last start: show the dots again
@@ -308,11 +327,11 @@ static void settings_read(void)
     for (int i = 0; i < MODE_COUNT; i++) if (!_wcsicmp(mode, MODE_IDS[i])) S.mode = i;
     S.style = ini_int(L"Style", 0, 0, STYLE_COUNT - 1);
     S.palette = ini_int(L"Palette", 0, 0, PAL_TOTAL - 1);
-    S.menuKey = ini_int(L"MenuKey", VK_INSERT, 1, 254);
+    S.menuKey = ini_key(L"MenuKey", VK_INSERT);
     // Virtual-key codes; 0 = off. v1 (0.1.0) bound F7/F8/F9, which Hytale uses itself.
-    S.toggleKey = version < 2 ? 0 : ini_int(L"ToggleKey", 0, 0, 254);
-    S.earlierKey = version < 2 ? 0 : ini_int(L"EarlierKey", 0, 0, 254);
-    S.laterKey = version < 2 ? 0 : ini_int(L"LaterKey", 0, 0, 254);
+    S.toggleKey = version < 2 ? 0 : ini_key(L"ToggleKey", 0);
+    S.earlierKey = version < 2 ? 0 : ini_key(L"EarlierKey", 0);
+    S.laterKey = version < 2 ? 0 : ini_key(L"LaterKey", 0);
     S.offsetMs = ini_int(L"OffsetMs", 0, -5000, 5000);
     S.skyElevation = ini_int(L"SkyElevation", 30, 5, 80);
     S.skySize = ini_int(L"SkySize", 100, 25, 300);

@@ -26,6 +26,7 @@ static long long g_dur;             // song length in ms, 0 = unknown
 static wchar_t g_track[256];       // "Artist – Title", empty when nothing plays
 static wchar_t g_title[256], g_artist[256], g_art[MAX_PATH];
 static unsigned g_infoSerial;      // bumps on a new track or cover
+static volatile LONG g_found;      // np_found
 static double g_qpcToMs;
 #ifdef _WIN32
 static HANDLE g_job;
@@ -82,6 +83,19 @@ static void set_add(Set *s, int ms, const char *utf8, const char *words)
     s->tlen += (int)wcslen(dst) + 1;
 }
 
+// A name longer than the buffer is cut (converted whole it would give nothing at all).
+static void to_wide(const char *utf8, wchar_t *out, int cap)
+{
+    char b[1024];
+    wchar_t w[1024];
+    snprintf(b, sizeof b, "%s", utf8 ? utf8 : "");
+    if (!MultiByteToWideChar(CP_UTF8, 0, b, -1, w, 1024)) w[0] = 0;
+    if (wcslen(w) >= (size_t)cap) w[(w[cap - 2] & 0xFC00) == 0xD800 ? cap - 2 : cap - 1] = 0;   // not half an emoji
+    wcscpy(out, w);
+}
+
+static int g_logged;   // songs in the log: it holds 300 lines, a long evening must leave room for errors
+
 static void handle_record(char *line)
 {
     char *f[4] = { line, NULL, NULL, NULL };
@@ -93,22 +107,21 @@ static void handle_record(char *line)
     }
     switch (line[0]) {
     case 'T': {
-        char name[600];
+        char name[1024];
         name[0] = 0;
         if (f[1] && f[1][0]) _snprintf(name, sizeof name, "%s \xE2\x80\x93 %s", f[2] ? f[2] : "", f[1]);
         name[sizeof name - 1] = 0;
         g_pend.n = 0; g_pend.tlen = 0; g_pend.wlen = 0;
         EnterCriticalSection(&g_cs);
         g_cur.n = 0; g_serial++;        // old song text must not linger while we look up
-        if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, g_track, 256)) g_track[0] = 0;
-        g_track[255] = 0;
-        if (!f[1] || !MultiByteToWideChar(CP_UTF8, 0, f[1], -1, g_title, 256)) g_title[0] = 0;
-        if (!f[2] || !MultiByteToWideChar(CP_UTF8, 0, f[2], -1, g_artist, 256)) g_artist[0] = 0;
-        g_title[255] = g_artist[255] = 0;
+        to_wide(name, g_track, 256);
+        to_wide(f[1], g_title, 256);
+        to_wide(f[2], g_artist, 256);
         g_art[0] = 0;
         g_infoSerial++;
+        g_found = -1;
         LeaveCriticalSection(&g_cs);
-        if (f[1] && f[1][0]) sl_log("track: %s - %s", f[2] ? f[2] : "", f[1]);
+        if (f[1] && f[1][0] && ++g_logged <= 100) sl_log("track: %s - %s", f[2] ? f[2] : "", f[1]);
         break;
     }
     case 'L':
@@ -119,8 +132,9 @@ static void handle_record(char *line)
         Set t = g_cur; g_cur = g_pend; g_pend = t;
         g_pend.n = 0; g_pend.tlen = 0; g_pend.wlen = 0;
         g_serial++;
+        g_found = g_cur.n;
         LeaveCriticalSection(&g_cs);
-        if (f[1] && atoi(f[1]) == 0) sl_log("no lyrics found for this track");
+        if (f[1] && atoi(f[1]) == 0 && g_title[0] && g_logged <= 100) sl_log("no lyrics found for this track");
         break;
     }
     case 'P':
@@ -203,7 +217,7 @@ static DWORD WINAPI meter(void *arg)
             if (!m) { g_beat = 0; Sleep(1000); continue; }
         }
         float pk = 0;
-        if (FAILED(m->lpVtbl->GetPeakValue(m, &pk))) { m->lpVtbl->Release(m); m = NULL; continue; }
+        if (FAILED(m->lpVtbl->GetPeakValue(m, &pk))) { m->lpVtbl->Release(m); m = NULL; Sleep(250); continue; }
         avg += (pk - avg) * 0.02f;              // running level (~1.5 s)
         float hit = (pk - avg * 1.15f) * 4.0f;  // a jump over it = a beat
         env = hit > env ? hit : env * 0.86f;
@@ -521,15 +535,22 @@ void np_info(wchar_t *title, wchar_t *artist, wchar_t *art, int cap, unsigned *s
     LeaveCriticalSection(&g_cs);
 }
 
-float np_song_progress(void)   // 0..1 through the song, -1 = unknown
+float np_song_progress(int *at, int *len)
 {
+    *at = *len = 0;
     if (!g_started) return -1;
     EnterCriticalSection(&g_cs);
     double pos = (double)g_pos + (g_playing ? now_ms() - g_posAt : 0.0);
     long long dur = g_dur;
     LeaveCriticalSection(&g_cs);
-    return dur > 0 ? (float)(pos >= dur ? 1.0 : pos / (double)dur) : -1.0f;
+    if (dur <= 0) return -1;
+    if (pos > dur) pos = (double)dur;
+    *at = pos > 0 ? (int)pos : 0;
+    *len = (int)dur;
+    return (float)(pos / (double)dur);
 }
+
+int np_found(void) { return g_found; }
 
 unsigned np_info_serial(int *playing)   // cheap per-frame check before np_info
 {

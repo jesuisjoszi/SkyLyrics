@@ -8,7 +8,7 @@ static float rnd01(void) { g_rng = g_rng * 1664525u + 1013904223u; return (float
 
 static int part_glyph(void)
 {
-    static const int mix[6] = { PG_NOTE, PG_NOTE2, PG_STAR, PG_HEART, PG_SPARK, PG_CONFETTI };
+    static const int mix[7] = { PG_NOTE, PG_NOTE2, PG_STAR, PG_HEART, PG_SPARK, PG_CONFETTI, PG_SNOW };
     int pick = rnd01() < 0.5f ? 0 : 1;
     switch (S.particles) {
     case 1: return PG_NOTE + pick;
@@ -18,7 +18,7 @@ static int part_glyph(void)
     case 5: return PG_SPARK;
     case 6: return PG_CONFETTI;
     case 7: return PG_SNOW;
-    default: return mix[(int)(rnd01() * 5.999f)];
+    default: return mix[(int)(rnd01() * 6.999f)];
     }
 }
 
@@ -133,12 +133,13 @@ static void particles_update(float dt, double now, bool lineShown, bool newLine)
     lastSince = g_since;
     if (S.moment && (newLine || loop)) moment_line(A);
     if (newLine) g_partWord = -1;
-    int cur = -1;   // a word starting to be sung sends one up from its place (one row only)
+    int cur = -1;   // a word starting to be sung sends one up from its place
     for (int i = 0; i < g_nw; i++) if (g_since >= g_w[i].at) cur = i;
-    if (cur != g_partWord && cur >= 0 && g_rowsK <= 1.01f) {
-        float wx = ((g_w[cur].x0 + g_w[cur].x1) / 2 - g_textW / 2.0f) / (g_textH / 2.0f);
-        part_spawn(wx, 0.0f);
-        if (S.moment == 1 || S.moment == 5) moment_burst(wx, -0.4f, 7, PG_SPARK, 1.8f, 0, -1);
+    if (cur != g_partWord && cur >= 0) {
+        float H = g_textH / g_rowsK / 2, wx = ((g_w[cur].x0 + g_w[cur].x1) / 2 - g_textW / 2.0f) / H;
+        float wy = -g_w[cur].row * g_textH / g_rowFit[1] / H;
+        part_spawn(wx, wy);
+        if (S.moment == 1 || S.moment == 5) moment_burst(wx, wy - 0.4f, 7, PG_SPARK, 1.8f, 0, -1);
     }
     g_partWord = cur;
     if (!S.particles) return;
@@ -150,10 +151,10 @@ static void particles_update(float dt, double now, bool lineShown, bool newLine)
                             300 + rnd01() * 350);
     }
     static bool beatHeld;   // a strong beat sends a few up
-    if (g_pulse > 0.5f && !beatHeld) {
+    if (g_beat > 0.5f && !beatHeld) {
         beatHeld = true;
         for (int k = 0; k < 3; k++) part_spawn((rnd01() * 2 - 1) * A * 0.9f, rnd01() * 0.2f);
-    } else if (g_pulse < 0.25f) beatHeld = false;
+    } else if (g_beat < 0.25f) beatHeld = false;
 }
 
 static void particles_draw(const Basis *b)
@@ -165,7 +166,7 @@ static void particles_draw(const Basis *b)
     glUniform2f_(u_uvmax, (float)PART_CELLS * PART_CELL / TEX_W, (float)PART_CELL / TEX_ROWS);
     glUniform2f_(u_texel, 1.0f / (PART_CELLS * PART_CELL), 1.0f / PART_CELL);
     glUniform2f_(u_expand, 1.0f, 1.0f);
-    glUniform1i_(u_style, 0);
+    plain_uniforms();
     glUniform1i_(u_fx, 0);
     glUniform1f_(u_wave, 0.0f);
     for (int i = 0; i < g_nparts; i++) {
@@ -221,15 +222,13 @@ static double g_prevStart;
 
 static bool prev_visible(void)
 {
-    return S.mode == MODE_WORLD && S.worldFollow == FOLLOW_WORLD && g_prevOk && g_prevW &&
-        g_lastMs - g_prevStart < S.worldOld + PREV_FADE_MS;
+    return anchor_on() && g_prevOk && g_prevW && g_lastMs - g_prevStart < S.worldOld + PREV_FADE_MS;
 }
 
 // Exit: the old line still leaving (not in "Stays in the world", which keeps it at its spot).
 static bool exit_visible(void)
 {
-    return g_exitKind && g_exW && g_exH && g_lastMs - g_exStart < EXIT_MS &&
-        !(S.mode == MODE_WORLD && S.worldFollow == FOLLOW_WORLD);
+    return g_exitKind && g_exW && g_exH && g_lastMs - g_exStart < EXIT_MS && !anchor_on();
 }
 
 // Size of what is drawn: the line, or the old line while only that one is still leaving.

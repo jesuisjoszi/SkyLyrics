@@ -28,6 +28,15 @@ int main(void)
     unsigned ser; float pr, dur;                      // paused at 31 s: blank line 3 kept only when asked
     assert(np_current(0, 0, &ser, &pr, &since, &dur) == -1);
     assert(np_current(0, 1, &ser, &pr, &since, &dur) == 3 && since > 999 && since < 1001);
+    char rec[900] = "T\t";                            // a title longer than the buffer is cut, not lost
+    memset(rec + 2, 'x', 600); strcpy(rec + 602, "\tArtist");
+    g_cur.n = 0; handle_record(rec);
+    assert(wcslen(g_title) == 255 && wcslen(g_track) == 255 && !wcscmp(g_artist, L"Artist"));
+    strcpy(rec, "T\t"); memset(rec + 2, 'x', 254); strcpy(rec + 256, "\xF0\x9F\x98\x80\tA");
+    handle_record(rec);
+    assert(wcslen(g_title) == 254);                   // and never in the middle of an emoji
+    char none[] = "T\t\t"; handle_record(none);
+    assert(!g_title[0] && !g_track[0] && !g_artist[0]);
     puts("break tests ok");
     return 0;
 }

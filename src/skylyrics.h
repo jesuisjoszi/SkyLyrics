@@ -28,7 +28,8 @@ void np_track(wchar_t *buf, int cap);              // "Artist – Title" or empt
 // Now-playing widget data; *serial changes with the track or its cover. art = BMP path or "".
 void np_info(wchar_t *title, wchar_t *artist, wchar_t *art, int cap, unsigned *serial, int *playing);
 unsigned np_info_serial(int *playing);
-float np_song_progress(void);                      // 0..1 through the song, -1 = unknown
+float np_song_progress(int *at, int *len);         // 0..1 through the song, -1 = unknown; both also in ms
+int np_found(void);                                // timed lines of the song, 0 = none found, -1 = still looking
 void np_open_url(const wchar_t *url);             // opens a link or folder (menu buttons)
 void np_pulse(int on);                             // music pulse wanted (starts the sound meter once)
 float np_beat(void);                               // 0..1 beat now (0 on Linux / no sound)

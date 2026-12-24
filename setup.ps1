@@ -46,24 +46,32 @@ function Find-GameFolders([string]$p) {
 # ---------- state ----------
 function Local-Version {
     $f = Join-Path $root 'build\version.txt'
-    if (Test-Path $f) { @(Get-Content $f)[0].Trim() } else { '?' }
+    if (Test-Path -LiteralPath $f) { @(Get-Content -LiteralPath $f)[0].Trim() } else { '?' }
 }
+# What the installer wrote into the game folder; nothing when it is missing or damaged.
+function Read-Receipt($c) {
+    $f = [IO.Path]::Combine($c.Dir, '.skylyrics-install.json')
+    if ([IO.File]::Exists($f)) { try { Get-Content -LiteralPath $f -Raw | ConvertFrom-Json } catch { } }
+}
+# The version in the game folder ('' = none). It is newer than this setup after an update by itself.
+function Game-Version($c) { "$((Read-Receipt $c).Version)" }
 function Client-State($c) {
-    $s = @{ Present = Test-Path (Join-Path $c.Dir 'HytaleClient.exe'); Text = ''; Color = 244 }
+    # [IO.Path]: Join-Path stops the setup when the folder's drive is gone.
+    $s = @{ Present = [IO.File]::Exists([IO.Path]::Combine($c.Dir, 'HytaleClient.exe')); Text = ''; Color = 244 }
     if (-not $s.Present) { $s.Text = 'not found'; $s.Color = 240; return $s }
     $rec = Join-Path $c.Dir '.skylyrics-install.json'; $sdl = Join-Path $c.Dir 'SDL3.dll'; $shim = Join-Path $c.Dir 'version.dll'
-    if (-not (Test-Path $rec)) { $s.Text = 'not installed'; return $s }
-    $r = Get-Content $rec -Raw | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $rec)) { $s.Text = 'not installed'; return $s }
+    $r = Read-Receipt $c
     $v = if ($r.Version) { "v$($r.Version)" } else { '' }
     if ($r.Layout -eq 'version') {
-        if ((Test-Path $shim) -and (-not $r.InstalledHash -or (Get-FileHash $shim -Algorithm SHA256).Hash -eq $r.InstalledHash)) {
+        if ((Test-Path -LiteralPath $shim) -and (-not $r.InstalledHash -or (Get-FileHash -LiteralPath $shim -Algorithm SHA256).Hash -eq $r.InstalledHash)) {
             $s.Text = "installed $v"; $s.Color = 114
         } else { $s.Text = 'files missing - choose Install / repair'; $s.Color = 215 }
-    } elseif ((Test-Path $sdl) -and (Get-FileHash $sdl -Algorithm SHA256).Hash -eq $r.InstalledHash) {
+    } elseif ((Test-Path -LiteralPath $sdl) -and (Get-FileHash -LiteralPath $sdl -Algorithm SHA256).Hash -eq $r.InstalledHash) {
         # the old way replaced the game's SDL3.dll: the launcher then says the installation is corrupted
         $s.Text = "$v blocks Hytale updates - choose Install / repair"; $s.Color = 215
     } else {
-        $s.Text = 'removed by a game update - reinstall'; $s.Color = 215
+        $s.Text = 'removed by a game update - choose Install / repair'; $s.Color = 215
     }
     $s
 }
@@ -212,6 +220,7 @@ $TitleCols = @(159, 123, 117, 81, 75, 39)
 
 # Opening: the eye opens, looks around, blinks; any key skips.
 function Intro {
+    if ([Console]::WindowHeight -lt 26) { return }   # no room for it
     $W = 58; $H = 17; $x0 = [Math]::Max(0, [int](([Console]::WindowWidth - $W) / 2)); $y0 = 2
     [Console]::Clear()
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -284,7 +293,9 @@ function Draw-Menu {
     for ($k = 0; $k -lt 10; $k++) { $rows[$k] = '' }
     for ($k = 0; $k -lt $Title.Count; $k++) { $rows[$k + 2] = (C $TitleCols[$k]) + $Title[$k] + $RST }
     $rows[8] = ' ' + $sub
-    foreach ($r in $rows) { Line ((' ' * 30) + $r) }
+    # A low window (many own folders, a small terminal) has no room for the eye and the title.
+    $script:Small = [Console]::WindowHeight -lt 27 + $Clients.Count
+    if ($Small) { Line ('  SkyLyrics  ' + $sub) } else { foreach ($r in $rows) { Line ((' ' * 30) + $r) } }
     Line $sep
     for ($k = 0; $k -lt $Clients.Count; $k++) {
         $path = if ($Clients[$k].Custom) { (C 240) + '  ' + (Short-Path $Clients[$k].Dir 40) } else { '' }
@@ -317,6 +328,7 @@ function Draw-Item([int]$k) {
 }
 $eyeClock = [Diagnostics.Stopwatch]::StartNew()
 function Draw-Eye([double]$dummy) {
+    if ($Small) { return }
     $t = $eyeClock.ElapsedMilliseconds / 1000.0
     $open = 1.0; $b = $t % 4.7
     if ($b -lt 0.24) { $open = [Math]::Abs(($b - 0.12) / 0.12) }   # blink every few seconds
@@ -359,6 +371,8 @@ function Do-Action([string]$key) {
     switch ($key) {
         'install' {
             if (-not $present.Count -or -not (Need-Closed)) { return }
+            $inGame = Game-Version $c
+            if ($inGame -and (Newer $inGame (Local-Version))) { Do-Action 'update'; return }   # never put an older one back
             Header (('Installing into {0}') -f $c.Name)
             try {
                 Run-Install $root
@@ -374,8 +388,9 @@ function Do-Action([string]$key) {
             try {
                 if (-not $script:ghRes -or -not $script:ghRes.Ok) { throw (('cannot reach GitHub ({0})') -f $(if ($script:ghRes) { $script:ghRes.Err } else { 'timeout' })) }
                 $g = $script:ghRes
-                if (-not (Newer $g.Tag (Local-Version))) {
-                    $script:msg = ('You already have the newest version (v{0}).') -f $g.Tag; $script:msgCol = 114
+                if (-not (Newer $g.Tag (Local-Version))) {   # this folder is the newest: the game gets it, unless it has that or a newer one
+                    if ((Client-State $c).Text -notlike 'installed*' -or (Newer (Local-Version) (Game-Version $c))) { Run-Install $root }
+                    $script:msg = ('You have the newest version (v{0}) in {1}.') -f (Game-Version $c), $c.Name; $script:msgCol = 114
                     Write-Host ('  ' + $script:msg); Wait-Key; return
                 }
                 Write-Host ('  ' + (('Downloading v{0} ({1:N1} MB)...') -f $g.Tag, ($g.Size / 1MB)))
@@ -392,10 +407,10 @@ function Do-Action([string]$key) {
                 if (-not (Test-Path (Join-Path $pkg 'install.ps1')) -or -not (Test-Path (Join-Path $pkg 'build\version.dll'))) { throw ('the download is not a SkyLyrics package') }
                 Get-ChildItem $pkg -Recurse -File | Unblock-File
                 $from = $pkg
-                if (-not (Test-Path (Join-Path $root 'build.ps1'))) {   # a release folder: replace it with the new one
-                    robocopy $pkg $root /E /NFL /NDL /NJH /NJS /NP | Out-Null
-                    if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
-                    $from = $root
+                if (-not (Test-Path -LiteralPath (Join-Path $root 'build.ps1'))) {   # a release folder: replace it with the new one
+                    robocopy $pkg $root /E /XF version.txt /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+                    if ($LASTEXITCODE -lt 8) { robocopy "$pkg\build" "$root\build" version.txt /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null }   # last: only now this folder is the new version
+                    if ($LASTEXITCODE -lt 8) { $from = $root }   # else a file here is locked: install from the download
                 }
                 Run-Install $from
                 $script:msg = ('Updated to v{0} in {1}.') -f $g.Tag, $c.Name; $script:msgCol = 114
@@ -410,6 +425,10 @@ function Do-Action([string]$key) {
             }
             New-Item -ItemType Directory -Force (Split-Path $IniPath) | Out-Null
             $v = ((Get-AutoUpdate) + 1) % 3
+            # The game sets this choice anew in a file older than version 3 (SETTINGS_VERSION in proxy.c).
+            if (-not (Test-Path $IniPath) -or (Select-String -Path $IniPath -Pattern '^\s*Version\s*=\s*2\s*$' -Quiet)) {
+                [void][SkyLyrics.Ini]::WritePrivateProfileString('SkyLyrics', 'Version', '3', $IniPath)
+            }
             [void][SkyLyrics.Ini]::WritePrivateProfileString('SkyLyrics', 'AutoUpdate', "$v", $IniPath)
             ($Items | Where-Object { $_.Key -eq 'autoupd' }).Text = Upd-Text
             $script:msg = @('Off: SkyLyrics never asks GitHub by itself.',
@@ -420,7 +439,7 @@ function Do-Action([string]$key) {
         'uninstall' {
             if (-not $present.Count -or -not (Need-Closed)) { return }
             Header (('Uninstall from {0}') -f $c.Name)
-            Write-Host ('  ' + ('Remove SkyLyrics and restore the original game file? [Y/N]'))
+            Write-Host ('  ' + ('Remove SkyLyrics from this game? [Y/N]'))
             $k = [Console]::ReadKey($true).Key
             if ($k -eq 'Y' -or $k -eq 'T') {
                 try {
@@ -432,7 +451,7 @@ function Do-Action([string]$key) {
         }
         'settings' {
             $ini = Join-Path $env:LOCALAPPDATA 'SkyLyrics\settings.ini'
-            if (Test-Path $ini) { Start-Process notepad.exe $ini; $script:msg = 'Settings opened. Most of them are also in the game menu (Insert).'; $script:msgCol = 244 }
+            if (Test-Path $ini) { Start-Process notepad.exe "`"$ini`""; $script:msg = 'Settings opened. Most of them are also in the game menu (Insert).'; $script:msgCol = 244 }
             else { $script:msg = 'No settings yet: they are made on the first start of the game.'; $script:msgCol = 215 }
         }
         'folder' {
@@ -449,20 +468,20 @@ function Do-Action([string]$key) {
                 if ($dlg.ShowDialog() -eq [Windows.Forms.DialogResult]::OK) { $p = $dlg.SelectedPath }
             }
             if (-not $p.Trim()) { $script:msg = ''; return }
-            $found = Find-GameFolders $p
+            $found = @(Find-GameFolders $p)
             if (-not $found.Count) { $script:msg = ('No HytaleClient.exe in or under {0}.' -f $p.Trim().Trim('"')); $script:msgCol = 203; return }
             $known = @($Clients | ForEach-Object { $_.Dir })
             $new = @($found | Where-Object { $known -notcontains $_ })
             foreach ($d in $new) { Remember-Folder $d }
             $script:Clients = Load-Clients
-            $script:ci = [array]::IndexOf(@($script:Clients | ForEach-Object { $_.Dir }), $found[0])
-            $script:msg = if ($new.Count) { ('Added {0} game folder(s). Choose Install / reinstall.' -f $new.Count) } else { 'That game is already in the list: selected it.' }
+            $script:ci = @(0..($script:Clients.Count - 1) | Where-Object { $script:Clients[$_].Dir -eq $found[0] })[0]
+            $script:msg = if ($new.Count) { ('Added {0} game folder(s). Choose Install / repair.' -f $new.Count) } else { 'That game is already in the list: selected it.' }
             $script:msgCol = 114
         }
         'log' {
             if (-not $c) { return }
-            $log = Join-Path $c.Dir 'skylyrics.log'
-            if (Test-Path $log) { Start-Process notepad.exe $log; $script:msg = ''; }
+            $log = [IO.Path]::Combine($c.Dir, 'skylyrics.log')
+            if (Test-Path -LiteralPath $log) { Start-Process notepad.exe "`"$log`""; $script:msg = ''; }
             else { $script:msg = 'No log yet: start the game with SkyLyrics installed.'; $script:msgCol = 215 }
         }
     }

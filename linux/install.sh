@@ -63,7 +63,7 @@ if [ "$action" = uninstall ]; then
         if [ -f "$real" ]; then save_aside "$real"; fi   # a game update already put a new libSDL3.so back
         echo "SkyLyrics was not active (game files already original)."
     fi
-    for f in "$helper" "$receipt"; do if [ -f "$f" ]; then save_aside "$f"; fi; done
+    for f in "$helper" "$receipt" "$cdir/skylyrics.log"; do if [ -f "$f" ]; then save_aside "$f"; fi; done   # the log names your songs
     exit 0
 fi
 
@@ -74,6 +74,8 @@ command -v python3 >/dev/null || echo "Note: python3 is needed for the lyrics (i
 command -v gdbus >/dev/null || echo "Note: gdbus is needed to see what plays (package glib2 / libglib2.0-bin)."
 { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true; } | grep -q 'libcairo.so.2' \
     || echo "Note: libcairo.so.2 is needed for the text (package cairo / libcairo2)."
+{ fc-list : family 2>/dev/null || true; } | grep 'DejaVu Sans' >/dev/null \
+    || echo "Note: without the font DejaVu Sans the icons of the menu show as empty boxes (package fonts-dejavu / ttf-dejavu)."
 
 if ours; then
     save_aside "$sdl"                                  # reinstall / update: the old SkyLyrics goes aside

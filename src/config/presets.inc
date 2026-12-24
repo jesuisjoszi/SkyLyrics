@@ -1,13 +1,25 @@
+static void presets_dir(wchar_t *out)   // made when missing: a new player has none
+{
+    _snwprintf(out, MAX_PATH, L"%ls" SL_SEP L"presets", g_dir);
+    out[MAX_PATH - 1] = 0;
+    make_dir(out);
+}
+
 static void my_preset_save(int slot)
 {
-    wchar_t dir[MAX_PATH], keep[MAX_PATH];
-    _snwprintf(dir, MAX_PATH, L"%ls" SL_SEP L"presets", g_dir);
-    dir[MAX_PATH - 1] = 0;
-    make_dir(dir);
-    wcscpy(keep, g_ini);
-    my_preset_path(g_ini, slot);
-    settings_write(NULL, 0);   // the same keys as settings.ini, into the preset file
-    wcscpy(g_ini, keep);
+    wchar_t path[MAX_PATH], keep[MAX_PATH];
+    presets_dir(path);
+    my_preset_path(path, slot);
+    settings_save();
+#ifdef _WIN32
+    if (g_writeFailed || !CopyFileW(g_ini, path, FALSE))   // one copy: writing key by key stops the game for 40 ms
+#endif
+    {
+        wcscpy(keep, g_ini);
+        wcscpy(g_ini, path);
+        settings_write(NULL, 0);
+        wcscpy(g_ini, keep);
+    }
     g_slotUsed[slot] = my_preset_exists(slot);
 }
 
@@ -18,6 +30,9 @@ static void my_preset_name(int slot, const wchar_t *name)
     wcsncpy(g_presetName[slot], name, NAME_MAX);
     g_presetName[slot][NAME_MAX] = 0;
     WritePrivateProfileStringW(L"SkyLyrics", L"PresetName", g_presetName[slot], path);
+#ifdef _WIN32   // the file has only the letters of the system's code page: the exact name beside it
+    WritePrivateProfileStructW(L"SkyLyrics", L"PresetNameRaw", g_presetName[slot], sizeof g_presetName[slot], path);
+#endif
 }
 
 // Puts on all settings of a preset file. Not a look: the update choice, language, keys and the
@@ -70,7 +85,7 @@ static const wchar_t *const CODE_KEYS[] = {
 #define CODE_BYTES 512
 #define CODE_TEXT (CODE_BYTES * 4 / 3 + 8)
 static const char B64URL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-enum { CODE_OK, CODE_NONE, CODE_BAD, CODE_NEWER };
+enum { CODE_OK, CODE_NONE, CODE_BAD, CODE_NEWER, CODE_FILE };
 
 static unsigned code_sum(const unsigned char *b, int n)
 {
@@ -102,38 +117,18 @@ static bool code_get(const unsigned char *b, int *p, int n, int *v)
     return false;
 }
 
-static void code_path(wchar_t *out)
-{
-    _snwprintf(out, MAX_PATH, L"%ls" SL_SEP L"presets" SL_SEP L"code.ini", g_dir);
-    out[MAX_PATH - 1] = 0;
-}
-
-static void file_clear(const wchar_t *path)
-{
-    FILE *f = _wfopen(path, L"wb");
-    if (f) fclose(f);
-}
-
 // The current look as a code, NUL-terminated ASCII; out holds CODE_TEXT chars.
 static void preset_code_make(char *out)
 {
-    wchar_t path[MAX_PATH], keep[MAX_PATH], dir[MAX_PATH], v[24];
-    _snwprintf(dir, MAX_PATH, L"%ls" SL_SEP L"presets", g_dir);
-    dir[MAX_PATH - 1] = 0;
-    make_dir(dir);
-    code_path(path);
-    file_clear(path);
-    wcscpy(keep, g_ini);
-    wcscpy(g_ini, path);
-    settings_write(NULL, 0);
-    wcscpy(g_ini, keep);
+    wchar_t v[24];
+    settings_save();   // settings.ini has every key of a code
     unsigned char b[CODE_BYTES];
     int n = 0, fl = (int)wcslen(S.font);
     b[n++] = 1;
     n = code_put(b, n, fl);
     for (int i = 0; i < fl; i++) n = code_put(b, n, S.font[i]);
     for (int i = 0; i < CODE_N; i++) {
-        GetPrivateProfileStringW(L"SkyLyrics", CODE_KEYS[i], L"0", v, 24, path);
+        GetPrivateProfileStringW(L"SkyLyrics", CODE_KEYS[i], L"0", v, 24, g_ini);
         int x = (int)wcstol(v, NULL, 10);
         if (i == 0) for (int m = 0; m < MODE_COUNT; m++) if (!_wcsicmp(v, MODE_IDS[m])) x = m;   // Mode is a word
         n = code_put(b, n, x);
@@ -173,25 +168,29 @@ static int preset_code_read(const char *text)
     if (n < 4 || code_sum(b, n - 2) != ((unsigned)b[n - 2] << 8 | b[n - 1])) return CODE_BAD;
     if (b[0] != 1) return CODE_NEWER;
     n -= 2;
-    int p = 1, fl, ch, x;
-    wchar_t font[64], v[16], path[MAX_PATH];
+    int p = 1, fl, ch, val[CODE_N], k = 0;
+    char font[64];
+    wchar_t v[16], path[MAX_PATH];
     if (!code_get(b, &p, n, &fl) || fl < 0 || fl > 63) return CODE_BAD;
     for (int i = 0; i < fl; i++) {
         if (!code_get(b, &p, n, &ch) || ch < 32 || ch > 0xFFFF) return CODE_BAD;
-        font[i] = (wchar_t)ch;
+        font[i] = ch < 127 ? (char)ch : '?';   // every font of ours has a plain name
     }
     font[fl] = 0;
-    code_path(path);
-    file_clear(path);
-    _snwprintf(v, 16, L"%d", SETTINGS_VERSION);
-    WritePrivateProfileStringW(L"SkyLyrics", L"Version", v, path);
-    if (fl) WritePrivateProfileStringW(L"SkyLyrics", L"Font", font, path);
-    for (int i = 0; i < CODE_N && code_get(b, &p, n, &x); i++) {
-        if (i == 0) { WritePrivateProfileStringW(L"SkyLyrics", L"Mode", MODE_IDS[clampi(x, 0, MODE_COUNT - 1)], path); continue; }
-        _snwprintf(v, 16, L"%d", x);
-        v[15] = 0;
-        WritePrivateProfileStringW(L"SkyLyrics", CODE_KEYS[i], v, path);
+    while (k < CODE_N && code_get(b, &p, n, &val[k])) k++;
+    if (k > 2 && (val[1] >= STYLE_COUNT || val[2] >= PAL_TOTAL)) return CODE_NEWER;
+    presets_dir(path);
+    wcsncat(path, SL_SEP L"code.ini", MAX_PATH - wcslen(path) - 1);
+    FILE *f = _wfopen(path, L"wb");
+    if (!f) return CODE_FILE;   // reading a file that is not there would put every setting back to its default
+    fprintf(f, "[SkyLyrics]\r\nVersion=%d\r\n", SETTINGS_VERSION);
+    if (fl) fprintf(f, "Font=%s\r\n", font);
+    for (int i = 0; i < k; i++) {
+        if (i) fprintf(f, "%ls=%d\r\n", CODE_KEYS[i], val[i]);
+        else fprintf(f, "Mode=%ls\r\n", MODE_IDS[val[0] == MODE_OFF ? S.mode : clampi(val[0], 0, MODE_COUNT - 1)]);   // a look never turns the lyrics off
     }
+    if (fclose(f)) return CODE_FILE;
+    GetPrivateProfileStringW(L"SkyLyrics", L"Version", L"", v, 16, g_ini);   // Linux keeps the last file read in memory: drop an older code.ini
     look_load(path);   // settings_read clamps every value
     return CODE_OK;
 }
@@ -206,39 +205,52 @@ static void preset_code_copy(void)
     static char code[CODE_TEXT];
     PFN_SetClipboardText set = (PFN_SetClipboardText)(void *)GetProcAddress(g_real, "SDL_SetClipboardText");
     preset_code_make(code);
-    bool ok = set && set(code);
+    bool ok = !g_writeFailed && set && set(code);   // the code is read back from settings.ini
     toast(ok ? TR(L"Preset code copied: paste it on Discord or anywhere", L"Kod presetu skopiowany: wklej go na Discordzie albo gdziekolwiek")
              : TR(L"Could not copy the preset code", L"Nie udało się skopiować kodu presetu"), g_lastMs);
 }
 
-// Ctrl+V in the code field: the clipboard's printable ASCII goes in (a code is ASCII only).
-static void code_field_paste(void)
+// Ctrl+V in the preset code or colour code field: the clipboard's printable ASCII, as if typed. A preset code
+// replaces what was in the field; the words in front of it are left out, gaps after it stay (see code_field_apply).
+static void menu_char(wchar_t ch);
+static void field_paste(void)
 {
     PFN_GetClipboardText get = (PFN_GetClipboardText)(void *)GetProcAddress(g_real, "SDL_GetClipboardText");
     PFN_SDLFree sfree = (PFN_SDLFree)(void *)GetProcAddress(g_real, "SDL_free");
     char *text = get ? get() : NULL;
-    size_t n = wcslen(g_codeBuf);
-    for (const char *c = text; c && *c && n < CODE_FIELD; c++) if (*c > 32 && *c < 127) g_codeBuf[n++] = (wchar_t)*c;
-    g_codeBuf[n] = 0;
+    const char *t = text;
+    if (t && *t && g_textFocus == &g_codeRow) {
+        const char *code = strstr(t, "SL1-");
+        if (code) t = code;
+        g_codeBuf[0] = 0;
+    }
+    for (int i = 0; t && t[i] && i < 4096; i++) menu_char(t[i] > 32 && t[i] < 127 ? (wchar_t)t[i] : L' ');
     if (text && sfree) sfree(text);
-    g_menuDirty = true;
 }
 
-static void code_field_apply(void)   // Enter in the code field
+static void own_look_keep(void);
+static void code_field_apply(void)   // Enter in the code field, or its button
 {
+    if (g_pick < 0) own_look_keep();   // a code may bring a ready-made look: "Custom" then brings yours back
     char text[CODE_FIELD + 1];
     int i = 0;
     for (; g_codeBuf[i] && i < CODE_FIELD; i++) text[i] = g_codeBuf[i] < 128 ? (char)g_codeBuf[i] : '?';
     text[i] = 0;
     int r = preset_code_read(text);
-    if (r == CODE_OK) { g_pick = -1; g_codeBuf[0] = 0; }
-    else if (r == CODE_NONE && !text[0]) return;   // an empty field: nothing to say
-    static const wchar_t *const EN[] = { L"Preset code pasted: the look is on. Save it as your preset to keep it",
+    if (r == CODE_BAD) {   // perhaps broken into rows on its way here: once more without the gaps
+        char *o = text;
+        for (const char *p = text; *p; p++) if (*p != ' ') *o++ = *p;
+        *o = 0;
+        r = preset_code_read(text);
+    }
+    g_codeBuf[0] = 0;   // a wrong one too: "Use code" then takes the clipboard again
+    if (r == CODE_OK) { by_hand(false); g_saveAt = g_lastMs + 1000; }   // which look is on belongs in settings.ini too
+    static const wchar_t *const EN[] = { L"Preset code pasted: the look is on",
         L"Not a preset code: it starts with SL1-", L"This preset code is damaged: copy it again, all of it",
-        L"This preset code is from a newer SkyLyrics: update first" };
-    static const wchar_t *const PL[] = { L"Kod presetu wklejony: wygląd włączony. Zapisz go jako swój preset, żeby go zachować",
+        L"This preset code is from a newer SkyLyrics: update first", L"Could not write to the SkyLyrics folder" };
+    static const wchar_t *const PL[] = { L"Kod wklejony: wygląd włączony",
         L"To nie jest kod presetu: zaczyna się od SL1-", L"Ten kod presetu jest uszkodzony: skopiuj go jeszcze raz, w całości",
-        L"Ten kod presetu jest z nowszego SkyLyrics: najpierw zaktualizuj" };
+        L"Ten kod presetu jest z nowszego SkyLyrics: najpierw zaktualizuj", L"Nie udało się zapisać w folderze SkyLyrics" };
     toast(TR(EN[r], PL[r]), g_lastMs);
     g_menuDirty = true;
 }

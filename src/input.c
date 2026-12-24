@@ -59,6 +59,8 @@ static SRWLOCK g_lock = SRWLOCK_INIT;
 static InEvent g_q[QCAP];
 static int g_qHead, g_qLen;
 static bool g_zeroKeys[512];
+static bool g_owedKeys[512];     // held when the menu opened: the game still gets these releases,
+static unsigned g_owedButtons;   // or it would go on walking / mining (one release each)
 
 void in_capture(bool on) { InterlockedExchange(&g_want, on ? 1 : 0); }
 bool in_captured(void) { return g_captured != 0; }
@@ -106,8 +108,10 @@ static void sync_capture(void)
             g_scaleX = (float)pw / lw;
             g_scaleY = (float)ph / lh;
         }
+        if (real_SDL_GetKeyboardState()) memcpy(g_owedKeys, r_SDL_GetKeyboardState(NULL), sizeof g_owedKeys);
+        g_owedButtons = real_SDL_GetMouseState() ? r_SDL_GetMouseState(NULL, NULL) : 0;
         g_captured = 1;
-        r_SDL_ResetKeyboard();
+        r_SDL_ResetKeyboard();   // queues a release for every held key
         r_SDL_SetWindowRelativeMouseMode(w, false);
         r_SDL_SetWindowMouseGrab(w, false);
         r_SDL_ShowCursor();
@@ -126,14 +130,24 @@ static void sync_capture(void)
 static unsigned u32(const SdlEvent *e, int o) { unsigned v; memcpy(&v, e->b + o, 4); return v; }
 static float f32(const SdlEvent *e, int o) { float v; memcpy(&v, e->b + o, 4); return v; }
 
-// SDL3 event layouts: key: scancode @24, mod @32; text: char * @24; motion: x @28 y @32;
+// SDL3 event layouts: key: scancode @24, mod @32, repeat @37; text: char * @24; motion: x @28 y @32;
 // button: button @24, x @28 y @32; wheel: y @28, direction @32, mouse x @36 y @40. Returns 1 = pass to the game.
 static int filter(SdlEvent *e)
 {
     if (!g_captured) return 1;
     switch (e->type) {
-    case 0x300: push(IN_KEY, 0, 0, (int)u32(e, 24), (wchar_t)(u32(e, 32) & 0xFFFF)); return 0;   // key down (repeats too), ch = SDL_Keymod
-    case 0x301: case 0x302: return 0;                                 // key up, text editing
+    case 0x300: {                                                     // key down (repeats too), ch = SDL_Keymod
+        unsigned k = u32(e, 24);
+        if (!e->b[37] || (k != 40 && k != 88)) push(IN_KEY, 0, 0, (int)k, (wchar_t)(u32(e, 32) & 0xFFFF));   // Enter held down is one press
+        return 0;
+    }
+    case 0x301: {                                                     // key up
+        unsigned k = u32(e, 24);
+        if (k >= 512 || !g_owedKeys[k]) return 0;
+        g_owedKeys[k] = false;
+        return 1;
+    }
+    case 0x302: return 0;                                             // text editing
     case 0x303: {                                                     // text input (UTF-8)
         const char *s;
         memcpy(&s, e->b + 24, sizeof s);
@@ -143,9 +157,13 @@ static int filter(SdlEvent *e)
         return 0;
     }
     case 0x400: push(IN_MOVE, f32(e, 28), f32(e, 32), 0, 0); return 0;
-    case 0x401: case 0x402:
+    case 0x401: case 0x402: {
+        unsigned bit = 1u << ((e->b[24] - 1) & 31);
         push(e->type == 0x401 ? IN_DOWN : IN_UP, f32(e, 28), f32(e, 32), e->b[24], 0);
-        return 0;
+        if (e->type == 0x401 || !(g_owedButtons & bit)) return 0;
+        g_owedButtons &= ~bit;
+        return 1;
+    }
     case 0x403: {
         float y = f32(e, 28);
         if (u32(e, 32) == 1) y = -y;   // flipped wheel

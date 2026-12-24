@@ -3,11 +3,28 @@
 // library needs no Cairo at link time. Everything here runs only when a line or the menu changes.
 #include "skylyrics.h"
 #include <errno.h>
+#include <locale.h>
 #include <sys/stat.h>
 
 // ---------------------------------------------------------------- strings
-void CharUpperBuffW(wchar_t *s, DWORD n) { for (DWORD i = 0; i < n; i++) s[i] = (wchar_t)towupper((wint_t)s[i]); }
-void CharLowerBuffW(wchar_t *s, DWORD n) { for (DWORD i = 0; i < n; i++) s[i] = (wchar_t)towlower((wint_t)s[i]); }
+// Until a program picks a locale, towupper knows only a-z, and the game may never pick one: this one is ours.
+static locale_t letters(void)
+{
+    static locale_t l;
+    if (!l) l = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+    if (!l) l = newlocale(LC_CTYPE_MASK, "", (locale_t)0);
+    return l;
+}
+void CharUpperBuffW(wchar_t *s, DWORD n)
+{
+    const locale_t l = letters();
+    for (DWORD i = 0; i < n; i++) s[i] = (wchar_t)(l ? towupper_l((wint_t)s[i], l) : towupper((wint_t)s[i]));
+}
+void CharLowerBuffW(wchar_t *s, DWORD n)
+{
+    const locale_t l = letters();
+    for (DWORD i = 0; i < n; i++) s[i] = (wchar_t)(l ? towlower_l((wint_t)s[i], l) : towlower((wint_t)s[i]));
+}
 
 // UTF-8 -> UTF-32 with MultiByteToWideChar's contract: srcLen -1 = up to and with the NUL;
 // dstLen 0 = return the size needed; too small = 0. Bad bytes become U+FFFD.
@@ -275,8 +292,10 @@ HFONT sl_font(int px, int weight, const wchar_t *face, int quality, int italic)
     sl_utf8(face, -1, name, sizeof name);
     f->icons = !strncmp(name, "Segoe MDL2", 10);
     const char *fam = name;
-    if (f->icons || !strcmp(name, "Segoe UI")) fam = "sans-serif";
+    if (f->icons) fam = "DejaVu Sans";   // it has the symbols of icon_char; cairo stays with one font
+    else if (!strcmp(name, "Segoe UI")) fam = "sans-serif";
     else if (!strcmp(name, "Consolas")) fam = "monospace";
+    else if (!strncmp(name, "Nunito Sans", 11)) fam = "Nunito Sans";   // its weights are families of their own only on Windows
     snprintf(f->family, sizeof f->family, "%s", fam);
     return f;
 }
@@ -355,8 +374,15 @@ static wchar_t icon_char(wchar_t c)
     switch (c) {
     case 0xE721: return 0x26B2;   // search
     case 0xE8BB: return 0x2715;   // close
-    case 0xE76B: return 0x2039;   // ‹
-    case 0xE76C: return 0x203A;   // ›
+    case 0xE707: return 0x25CE;   // map pin
+    case 0xE710: return 0x002B;   // plus
+    case 0xE713: return 0x2699;   // settings
+    case 0xE728: return 0x2605;   // my presets
+    case 0xE76C: return 0x203A;   // go there
+    case 0xE790: return 0x25D0;   // look
+    case 0xE80F: return 0x2302;   // start
+    case 0xE8BD: return 0x2709;   // Discord
+    case 0xE8D6: case 0xEC4F: return 0x266B;   // music
     }
     return c;
 }
@@ -407,7 +433,7 @@ BOOL GetTextExtentPoint32W(HDC dc, const wchar_t *text, int n, SIZE *out)
     return TRUE;
 }
 
-// One line in the rectangle: DT_CALCRECT, DT_CENTER / DT_RIGHT, DT_VCENTER, DT_END_ELLIPSIS; clipped.
+// One line in the rectangle: DT_CALCRECT, DT_CENTER / DT_RIGHT, DT_VCENTER, DT_END_ELLIPSIS; clipped without DT_NOCLIP.
 int DrawTextW(HDC dc, const wchar_t *text, int n, RECT *r, UINT fmt)
 {
     if (!apply_font(dc)) return 0;
@@ -444,8 +470,10 @@ int DrawTextW(HDC dc, const wchar_t *text, int n, RECT *r, UINT fmt)
     if (fmt & DT_VCENTER) y = r->top + (rh - fh) / 2 + fe.ascent;
     p_cairo_surface_mark_dirty(dc->surf);
     p_cairo_save(dc->cr);
-    p_cairo_rectangle(dc->cr, r->left, r->top, rw, rh);
-    p_cairo_clip(dc->cr);
+    if (!(fmt & DT_NOCLIP)) {
+        p_cairo_rectangle(dc->cr, r->left, r->top, rw, rh);
+        p_cairo_clip(dc->cr);
+    }
     p_cairo_set_operator(dc->cr, CAIRO_OPERATOR_OVER);
     p_cairo_set_source_rgba(dc->cr, GetRValue(dc->text) / 255.0, GetGValue(dc->text) / 255.0, GetBValue(dc->text) / 255.0, 1);
     p_cairo_move_to(dc->cr, x, y);
